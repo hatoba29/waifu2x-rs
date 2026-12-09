@@ -1,0 +1,32 @@
+[package]
+name = "snowshell"
+description = "Snowshell: Win32 GUI shell for waifu2x / Real-CUGAN / Real-ESRGAN converters."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+build = "build.rs"
+
+[[bin]]
+# Keep the released executable name of the C++ build.
+name = "waifu2x_snowshell"
+path = "src/main.rs"
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+embed-resource = "3.0"
+embed-manifest = "1.5"
+
+[lints]
+workspace = true

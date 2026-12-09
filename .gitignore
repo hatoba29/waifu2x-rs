@@ -383,3 +383,5 @@ Icon?
 # VS 2015+
 *.vc.vc.opendb
 *.vc.db
+# Rust
+/target/
