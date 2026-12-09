@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/snowshell-core", "crates/snowshell"]
+
+[workspace.package]
+# Pre-release suffixes are dropped from the Windows VERSIONINFO (see crates/snowshell/build.rs).
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/YukihoAA/waifu2x_snowshell"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

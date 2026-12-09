@@ -1,0 +1,937 @@
+//! User settings, their config.ini representation and the rules tying them to the
+//! selected converter.
+//!
+//! The C++ version applied the converter rules in several places (the `set*`
+//! functions and the menu `check*` functions, which also ran when a menu opened).
+//! Here every change goes through [`Settings::normalize`], so the stored state is
+//! always one the menus can show.
+
+use crate::converter::{Backend, ConverterKind, JobOption};
+use crate::locale::{Language, Strings};
+use crate::naming;
+
+/// Ratios offered by the Vulkan custom-scale dialog.
+pub const VULKAN_SCALE_RATIOS: [&str; 4] = ["4.0", "8.0", "16.0", "32.0"];
+/// Ratios offered for Real-CUGAN (only the first Vulkan one, as in the C++ version).
+pub const CUGAN_SCALE_RATIOS: [&str; 1] = ["4.0"];
+/// Extensions offered in the output format combo box. config.ini may hold others.
+pub const OUTPUT_EXTENSIONS: [&str; 3] = ["png", "jpg", "webp"];
+
+const DEFAULT_SCALE_RATIO: &str = "1.6";
+const DEFAULT_TILE_SIZE: i32 = 128;
+const DEFAULT_OUTPUT_EXT: &str = "png";
+const DEFAULT_OUTPUT_DIR_NAME: &str = "output";
+
+macro_rules! config_enum {
+    ($(#[$meta:meta])* $name:ident { $($variant:ident),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name { $($variant),+ }
+
+        impl $name {
+            /// In config.ini value / menu order.
+            pub const ALL: &[Self] = &[$(Self::$variant),+];
+
+            /// config.ini value and menu position.
+            pub fn index(self) -> usize {
+                self as usize
+            }
+
+            pub fn from_index(index: i32) -> Option<Self> {
+                usize::try_from(index).ok().and_then(|i| Self::ALL.get(i).copied())
+            }
+        }
+    };
+}
+
+config_enum!(
+    /// Noise reduction level.
+    Noise {
+        None,
+        Low,
+        Mid,
+        High,
+        VeryHigh
+    }
+);
+config_enum!(
+    /// Scale preset. The order is the config.ini value; `Custom` comes before `X4_0`.
+    Scale {
+        X1_0,
+        X1_5,
+        X1_6,
+        X2_0,
+        Custom,
+        X4_0
+    }
+);
+config_enum!(
+    /// Processor preference for waifu2x-converter-cpp / waifu2x-caffe.
+    Gpu { Cpu, Gpu }
+);
+config_enum!(
+    /// Test-time augmentation.
+    Tta { Disabled, Enabled }
+);
+config_enum!(
+    /// Where outputs are written.
+    Export {
+        SameFolder,
+        OutputFolder
+    }
+);
+config_enum!(
+    /// Whether to ask before converting.
+    Confirm { Show, Skip }
+);
+
+impl Noise {
+    /// Converter `noise_level` (-1 = none).
+    pub fn level(self) -> i32 {
+        self as i32 - 1
+    }
+}
+
+impl Scale {
+    /// Ratio passed to the converter for a preset; `None` for `Custom`.
+    pub fn preset_ratio(self) -> Option<&'static str> {
+        match self {
+            Self::X1_0 => Some("1.0"),
+            Self::X1_5 => Some("1.5"),
+            Self::X1_6 => Some("1.6"),
+            Self::X2_0 => Some("2.0"),
+            Self::X4_0 => Some("4.0"),
+            Self::Custom => None,
+        }
+    }
+
+    /// Whether `converter` supports this preset (the Scale menu greys out the rest).
+    pub fn allowed_for(self, converter: Option<ConverterKind>) -> bool {
+        use Scale::*;
+        match converter {
+            Some(ConverterKind::Esrgan) => matches!(self, X2_0 | X4_0),
+            Some(ConverterKind::Vulkan) => matches!(self, X1_0 | X2_0 | X4_0 | Custom),
+            Some(ConverterKind::Cugan) => matches!(self, X2_0 | X4_0 | Custom),
+            _ => true,
+        }
+    }
+
+    /// C++ `setScale`: an unsupported or invalid value becomes x4 for Real-ESRGAN and
+    /// x2 otherwise.
+    fn for_converter(value: i32, converter: Option<ConverterKind>) -> Self {
+        match Self::from_index(value) {
+            Some(scale) if scale.allowed_for(converter) => scale,
+            _ if converter == Some(ConverterKind::Esrgan) => Self::X4_0,
+            _ => Self::X2_0,
+        }
+    }
+}
+
+/// Reads values from config.ini.
+pub trait ConfigSource {
+    /// The raw value, or `None` when the key is absent.
+    fn get(&self, section: &str, key: &str) -> Option<String>;
+}
+
+/// Checks the machine for converters and GPU runtimes.
+pub trait Probe {
+    /// The converter executable exists and is not a folder.
+    fn exe_available(&self, exe_path: &str) -> bool;
+    /// `vulkan-1.dll` can be loaded.
+    fn vulkan_available(&self) -> bool;
+    /// `nvcuda.dll` can be loaded.
+    fn cuda_available(&self) -> bool;
+}
+
+/// One config.ini value to write: `(section, key, value)`.
+pub type ConfigEntry = (&'static str, &'static str, String);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    converter: Option<ConverterKind>,
+    noise: Noise,
+    scale: Scale,
+    gpu: Gpu,
+    tta: Tta,
+    tile_size: i32,
+    export: Export,
+    confirm: Confirm,
+    language: Language,
+    debug: bool,
+    /// Ratio used when `scale` is `Custom`.
+    custom_scale_ratio: String,
+    output_ext: String,
+    output_dir_name: String,
+    backends: [Backend; 5],
+    available: [bool; 5],
+}
+
+impl Settings {
+    /// Defaults for a first run, with converters in their default folders under `exe_dir`.
+    pub fn new(exe_dir: &str) -> Self {
+        Self {
+            converter: None,
+            noise: Noise::Mid,
+            scale: Scale::X1_6,
+            gpu: Gpu::Gpu,
+            tta: Tta::Disabled,
+            tile_size: DEFAULT_TILE_SIZE,
+            export: Export::SameFolder,
+            confirm: Confirm::Show,
+            language: Language::ENGLISH,
+            debug: false,
+            custom_scale_ratio: DEFAULT_SCALE_RATIO.to_owned(),
+            output_ext: DEFAULT_OUTPUT_EXT.to_owned(),
+            output_dir_name: DEFAULT_OUTPUT_DIR_NAME.to_owned(),
+            backends: ConverterKind::ALL.map(|kind| Backend {
+                exe_path: format!("{exe_dir}\\{}", kind.default_exe()),
+                ..Backend::default()
+            }),
+            available: [false; 5],
+        }
+    }
+
+    /// Reads config.ini (C++ `loadSetting`). `os_language` is the OS language's English
+    /// name, used when no language is saved yet.
+    pub fn load(config: &impl ConfigSource, exe_dir: &str, os_language: Option<&str>, probe: &impl Probe) -> Self {
+        let mut settings = Self::new(exe_dir);
+        let int = |key: &str| config.get("Snowshell", key).as_deref().and_then(parse_profile_int);
+        let text = |key: &str| config.get("Snowshell", key);
+
+        settings.noise = Noise::from_index(int("Noise").unwrap_or(2)).unwrap_or(Noise::None);
+        let saved_scale = int("Scale").unwrap_or(Scale::X1_6 as i32);
+        settings.gpu = Gpu::from_index(int("GPU").unwrap_or(1)).unwrap_or(Gpu::Cpu);
+        settings.tta = if int("TTA") == Some(1) {
+            Tta::Enabled
+        } else {
+            Tta::Disabled
+        };
+        settings.tile_size = int("TileSize").unwrap_or(DEFAULT_TILE_SIZE);
+        settings.export = if int("Export") == Some(1) {
+            Export::OutputFolder
+        } else {
+            Export::SameFolder
+        };
+        settings.output_ext = text("Extension").unwrap_or_else(|| DEFAULT_OUTPUT_EXT.to_owned());
+        settings.confirm = if int("Confirm").unwrap_or(0) == 0 {
+            Confirm::Show
+        } else {
+            Confirm::Skip
+        };
+        settings.language = match int("Lang") {
+            Some(value) if value != -1 => Language::from_config(value),
+            _ => os_language
+                .and_then(Language::from_os_language)
+                .unwrap_or(Language::ENGLISH),
+        };
+        settings.debug = int("Debug").unwrap_or(0) != 0;
+        settings.custom_scale_ratio = text("ScaleRatio")
+            .filter(|ratio| !ratio.is_empty())
+            .unwrap_or_else(|| DEFAULT_SCALE_RATIO.to_owned());
+        settings.output_dir_name = text("OutputDirName").unwrap_or_else(|| DEFAULT_OUTPUT_DIR_NAME.to_owned());
+
+        for (kind, backend) in ConverterKind::ALL.iter().zip(&mut settings.backends) {
+            let key = kind.config_key();
+            if let Some(exe_path) = config.get("Converter", key) {
+                backend.exe_path = exe_path;
+            }
+            backend.model_dir = config.get("Model", key).unwrap_or_default();
+            backend.custom_option = config.get("CustomOption", key).unwrap_or_default();
+        }
+        settings.refresh_availability(probe);
+
+        let saved = int("ConverterNum").and_then(ConverterKind::from_index);
+        if !saved.is_some_and(|kind| settings.select_converter(kind, probe)) {
+            settings.select_default_converter(probe);
+        }
+        settings.scale = Scale::for_converter(saved_scale, settings.converter);
+        settings.normalize();
+        settings
+    }
+
+    /// Values to write to config.ini (C++ `saveSetting`).
+    pub fn to_config(&self) -> Vec<ConfigEntry> {
+        let mut entries = vec![
+            (
+                "Snowshell",
+                "ConverterNum",
+                self.converter.map_or(0, ConverterKind::index).to_string(),
+            ),
+            ("Snowshell", "Noise", self.noise.index().to_string()),
+            ("Snowshell", "Scale", self.scale.index().to_string()),
+            ("Snowshell", "GPU", self.gpu.index().to_string()),
+            ("Snowshell", "TTA", self.tta.index().to_string()),
+            ("Snowshell", "TileSize", self.tile_size.to_string()),
+            ("Snowshell", "Export", self.export.index().to_string()),
+            ("Snowshell", "Extension", self.output_ext.clone()),
+            ("Snowshell", "Confirm", self.confirm.index().to_string()),
+            ("Snowshell", "Lang", self.language.index().to_string()),
+            ("Snowshell", "Debug", u8::from(self.debug).to_string()),
+            ("Snowshell", "ScaleRatio", self.custom_scale_ratio.clone()),
+            ("Snowshell", "OutputDirName", self.output_dir_name.clone()),
+        ];
+        for section in ["Converter", "Model", "CustomOption"] {
+            for kind in ConverterKind::ALL {
+                let backend = &self.backends[kind.index()];
+                let value = match section {
+                    "Converter" => &backend.exe_path,
+                    "Model" => &backend.model_dir,
+                    _ => &backend.custom_option,
+                };
+                entries.push((section, kind.config_key(), value.clone()));
+            }
+        }
+        entries
+    }
+
+    /// Re-checks which converter executables exist.
+    pub fn refresh_availability(&mut self, probe: &impl Probe) {
+        for kind in ConverterKind::ALL {
+            self.available[kind.index()] = probe.exe_available(&self.backends[kind.index()].exe_path);
+        }
+    }
+
+    /// Switches to `kind` if its executable exists (C++ `setConverterNum`).
+    pub fn select_converter(&mut self, kind: ConverterKind, probe: &impl Probe) -> bool {
+        let available = probe.exe_available(&self.backends[kind.index()].exe_path);
+        self.available[kind.index()] = available;
+        if available {
+            self.converter = Some(kind);
+            self.normalize();
+        }
+        available
+    }
+
+    /// First-run choice: Vulkan waifu2x, Real-CUGAN, waifu2x-caffe (CUDA),
+    /// Real-ESRGAN, then waifu2x-converter-cpp.
+    fn select_default_converter(&mut self, probe: &impl Probe) {
+        let vulkan = probe.vulkan_available();
+        let cuda = probe.cuda_available();
+        let order = [
+            (ConverterKind::Vulkan, vulkan),
+            (ConverterKind::Cugan, vulkan),
+            (ConverterKind::Caffe, cuda),
+            (ConverterKind::Esrgan, vulkan),
+            (ConverterKind::Cpp, true),
+        ];
+        if let Some((kind, _)) = order
+            .into_iter()
+            .find(|&(kind, runtime)| runtime && self.available[kind.index()])
+        {
+            self.converter = Some(kind);
+            self.normalize();
+        }
+    }
+
+    /// Brings every setting in line with the selected converter.
+    fn normalize(&mut self) {
+        self.scale = Scale::for_converter(self.scale as i32, self.converter);
+        let ratio = self.custom_scale_ratio.as_str();
+        let ratio_allowed = match self.converter {
+            Some(ConverterKind::Vulkan) => VULKAN_SCALE_RATIOS.contains(&ratio),
+            Some(ConverterKind::Cugan) => CUGAN_SCALE_RATIOS.contains(&ratio),
+            // Real-ESRGAN has no custom scale; its ratio is reset like in the C++ version.
+            Some(ConverterKind::Esrgan) => false,
+            _ => true,
+        };
+        if !ratio_allowed {
+            self.custom_scale_ratio = "4.0".to_owned();
+        }
+        // Real-CUGAN has no medium/high denoise models at x4 or custom scales.
+        if self.converter == Some(ConverterKind::Cugan)
+            && matches!(self.scale, Scale::Custom | Scale::X4_0)
+            && matches!(self.noise, Noise::Mid | Noise::High)
+        {
+            self.noise = Noise::Low;
+        }
+    }
+
+    pub fn set_noise(&mut self, noise: Noise) {
+        self.noise = noise;
+        self.normalize();
+    }
+
+    pub fn set_scale(&mut self, scale: Scale) {
+        self.scale = scale;
+        self.normalize();
+    }
+
+    /// Selects the custom scale with `ratio`. Returns `false` (and changes nothing) for
+    /// an empty ratio.
+    pub fn set_custom_scale(&mut self, ratio: &str) -> bool {
+        let ratio = ratio.trim();
+        if ratio.is_empty() {
+            return false;
+        }
+        self.custom_scale_ratio = ratio.to_owned();
+        self.set_scale(Scale::Custom);
+        true
+    }
+
+    pub fn set_gpu(&mut self, gpu: Gpu) {
+        self.gpu = gpu;
+    }
+
+    /// Ignored while TTA is forced (Real-ESRGAN x2).
+    pub fn set_tta(&mut self, tta: Tta) {
+        if !self.force_tta() {
+            self.tta = tta;
+        }
+    }
+
+    pub fn set_export(&mut self, export: Export) {
+        self.export = export;
+    }
+
+    pub fn set_confirm(&mut self, confirm: Confirm) {
+        self.confirm = confirm;
+    }
+
+    pub fn set_debug(&mut self, debug: bool) {
+        self.debug = debug;
+    }
+
+    pub fn set_language(&mut self, language: Language) {
+        self.language = language;
+    }
+
+    pub fn set_output_ext(&mut self, ext: &str) {
+        self.output_ext = ext.to_owned();
+    }
+
+    pub fn converter(&self) -> Option<ConverterKind> {
+        self.converter
+    }
+
+    pub fn noise(&self) -> Noise {
+        self.noise
+    }
+
+    pub fn scale(&self) -> Scale {
+        self.scale
+    }
+
+    pub fn gpu(&self) -> Gpu {
+        self.gpu
+    }
+
+    pub fn tta(&self) -> Tta {
+        self.tta
+    }
+
+    pub fn export(&self) -> Export {
+        self.export
+    }
+
+    pub fn confirm(&self) -> Confirm {
+        self.confirm
+    }
+
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
+    pub fn debug(&self) -> bool {
+        self.debug
+    }
+
+    pub fn custom_scale_ratio(&self) -> &str {
+        &self.custom_scale_ratio
+    }
+
+    pub fn output_ext(&self) -> &str {
+        &self.output_ext
+    }
+
+    pub fn output_dir_name(&self) -> &str {
+        &self.output_dir_name
+    }
+
+    pub fn backend(&self, kind: ConverterKind) -> &Backend {
+        &self.backends[kind.index()]
+    }
+
+    pub fn is_available(&self, kind: ConverterKind) -> bool {
+        self.available[kind.index()]
+    }
+
+    /// Real-ESRGAN x2 always runs with TTA (see `converter::esrgan_options`).
+    pub fn force_tta(&self) -> bool {
+        self.converter == Some(ConverterKind::Esrgan) && self.scale == Scale::X2_0
+    }
+
+    /// Ratio passed to the converter.
+    pub fn scale_ratio(&self) -> &str {
+        self.scale.preset_ratio().unwrap_or(&self.custom_scale_ratio)
+    }
+
+    /// Job settings for one input file (C++ `Execute`, before folder handling).
+    /// `cuda` tells whether waifu2x-caffe can use the GPU.
+    pub fn job_for_input(&self, input: &str, cuda: bool) -> JobOption {
+        let output_folder = (self.export == Export::OutputFolder).then(|| {
+            let folder = naming::parent(input).unwrap_or(input);
+            format!("{folder}\\{}", self.output_dir_name)
+        });
+        JobOption {
+            input: input.to_owned(),
+            noise_level: self.noise.level(),
+            scale_ratio: self.scale_ratio().to_owned(),
+            tta: self.tta == Tta::Enabled || self.force_tta(),
+            tile_size: self.tile_size,
+            force_cpu: self.gpu == Gpu::Cpu || (self.converter == Some(ConverterKind::Caffe) && !cuda),
+            output_ext: self.output_ext.clone(),
+            output_folder,
+            no_label: false,
+            preserve_existing_output: self.export == Export::OutputFolder,
+            debug: self.debug,
+        }
+    }
+
+    /// Enabled/checked state of every menu item.
+    pub fn menu_state(&self) -> MenuState {
+        let cugan_limited =
+            self.converter == Some(ConverterKind::Cugan) && matches!(self.scale, Scale::Custom | Scale::X4_0);
+        MenuState {
+            noise_enabled: self.converter != Some(ConverterKind::Esrgan),
+            noise_items_enabled: std::array::from_fn(|i| {
+                !(cugan_limited && matches!(Noise::ALL[i], Noise::Mid | Noise::High))
+            }),
+            noise_checked: self.noise,
+            scale_items_enabled: std::array::from_fn(|i| Scale::ALL[i].allowed_for(self.converter)),
+            scale_checked: self.scale,
+            gpu_enabled: !self.converter.is_some_and(ConverterKind::uses_vulkan),
+            gpu_checked: self.gpu,
+            tta_enabled: !self.force_tta(),
+            tta_checked: if self.force_tta() { Tta::Enabled } else { self.tta },
+            export_checked: self.export,
+            confirm_checked: self.confirm,
+            debug_checked: self.debug,
+            language_checked: self.language,
+            converter_checked: self.converter,
+        }
+    }
+
+    /// The five `title: value` rows drawn on the main window. Real-ESRGAN has no
+    /// noise setting, so its first row is empty.
+    pub fn display_rows(&self, strings: &Strings) -> [(String, String); 5] {
+        let noise = match self.converter {
+            Some(ConverterKind::Esrgan) => (String::new(), String::new()),
+            _ => {
+                let value = match self.noise {
+                    Noise::None => &strings.text_noise_none,
+                    Noise::Low => &strings.text_noise_low,
+                    Noise::Mid => &strings.text_noise_mid,
+                    Noise::High => &strings.text_noise_high,
+                    Noise::VeryHigh => &strings.text_noise_very_high,
+                };
+                (strings.text_noise.clone(), value.clone())
+            }
+        };
+        let export = match self.export {
+            Export::SameFolder => &strings.text_export_same,
+            Export::OutputFolder => &strings.text_export_new,
+        };
+        let confirm = match self.confirm {
+            Confirm::Show => &strings.text_confirm_show,
+            Confirm::Skip => &strings.text_confirm_skip,
+        };
+        [
+            noise,
+            (strings.text_scale.clone(), format!("x{}", self.scale_ratio())),
+            (strings.text_gpu.clone(), self.processor_text().to_owned()),
+            (strings.text_export.clone(), export.clone()),
+            (strings.text_confirm.clone(), confirm.clone()),
+        ]
+    }
+
+    /// Value of the "converter" row (not translated).
+    fn processor_text(&self) -> &'static str {
+        let tta = self.tta == Tta::Enabled;
+        match (self.converter, self.gpu) {
+            (Some(ConverterKind::Vulkan), _) if tta => "VULKAN (TTA)",
+            (Some(ConverterKind::Vulkan), _) => "VULKAN",
+            (Some(ConverterKind::Cugan), _) if tta => "CUGAN (TTA)",
+            (Some(ConverterKind::Cugan), _) => "CUGAN",
+            (Some(ConverterKind::Esrgan), _) if tta || self.force_tta() => "ESRGAN (TTA)",
+            (Some(ConverterKind::Esrgan), _) => "ESRGAN",
+            (_, Gpu::Cpu) if tta => "CPU (TTA)",
+            (_, Gpu::Cpu) => "CPU",
+            (_, Gpu::Gpu) if tta => "GPU (TTA)",
+            (_, Gpu::Gpu) => "GPU",
+        }
+    }
+}
+
+/// Enabled/checked state of the menus, derived from [`Settings`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuState {
+    pub noise_enabled: bool,
+    /// Indexed like [`Noise::ALL`].
+    pub noise_items_enabled: [bool; 5],
+    pub noise_checked: Noise,
+    /// Indexed like [`Scale::ALL`].
+    pub scale_items_enabled: [bool; 6],
+    pub scale_checked: Scale,
+    pub gpu_enabled: bool,
+    pub gpu_checked: Gpu,
+    pub tta_enabled: bool,
+    pub tta_checked: Tta,
+    pub export_checked: Export,
+    pub confirm_checked: Confirm,
+    pub debug_checked: bool,
+    pub language_checked: Language,
+    pub converter_checked: Option<ConverterKind>,
+}
+
+/// Integer value of a config.ini entry: optional sign and leading digits after
+/// whitespace, like `GetPrivateProfileIntW`. Non-numeric text counts as absent.
+pub fn parse_profile_int(text: &str) -> Option<i32> {
+    let text = text.trim_start();
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    let value: i64 = digits[..end].parse().ok()?;
+    i32::try_from(if negative { -value } else { value }).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    const EXE_DIR: &str = r"C:\Snowshell";
+
+    #[derive(Default)]
+    struct Config(HashMap<(String, String), String>);
+
+    impl Config {
+        fn with(mut self, section: &str, key: &str, value: &str) -> Self {
+            self.0.insert((section.to_owned(), key.to_owned()), value.to_owned());
+            self
+        }
+        fn snowshell(self, key: &str, value: &str) -> Self {
+            self.with("Snowshell", key, value)
+        }
+    }
+
+    impl ConfigSource for Config {
+        fn get(&self, section: &str, key: &str) -> Option<String> {
+            self.0.get(&(section.to_owned(), key.to_owned())).cloned()
+        }
+    }
+
+    /// Converters whose default executable exists, plus GPU runtimes.
+    struct Machine {
+        converters: Vec<ConverterKind>,
+        vulkan: bool,
+        cuda: bool,
+    }
+
+    impl Machine {
+        fn with(converters: &[ConverterKind]) -> Self {
+            Self {
+                converters: converters.to_vec(),
+                vulkan: true,
+                cuda: true,
+            }
+        }
+    }
+
+    impl Probe for Machine {
+        fn exe_available(&self, exe_path: &str) -> bool {
+            self.converters
+                .iter()
+                .any(|kind| exe_path == format!("{EXE_DIR}\\{}", kind.default_exe()))
+        }
+        fn vulkan_available(&self) -> bool {
+            self.vulkan
+        }
+        fn cuda_available(&self) -> bool {
+            self.cuda
+        }
+    }
+
+    fn all_converters() -> Machine {
+        Machine::with(&ConverterKind::ALL)
+    }
+
+    fn load(config: Config, machine: &Machine) -> Settings {
+        Settings::load(&config, EXE_DIR, None, machine)
+    }
+
+    #[test]
+    fn first_run_prefers_vulkan_and_normalizes_defaults() {
+        let settings = Settings::load(&Config::default(), EXE_DIR, Some("Korean"), &all_converters());
+        assert_eq!(settings.converter(), Some(ConverterKind::Vulkan));
+        // Default x1.6 is not available for Vulkan.
+        assert_eq!(settings.scale(), Scale::X2_0);
+        assert_eq!(settings.custom_scale_ratio(), "4.0");
+        assert_eq!(settings.noise(), Noise::Mid);
+        assert_eq!(settings.language().index(), 0);
+        assert_eq!(
+            settings.backend(ConverterKind::Cpp).exe_path,
+            r"C:\Snowshell\waifu2x-converter\waifu2x-converter-cpp.exe"
+        );
+    }
+
+    #[test]
+    fn first_run_without_known_os_language_is_english() {
+        let settings = Settings::load(&Config::default(), EXE_DIR, Some("French"), &all_converters());
+        assert_eq!(settings.language(), Language::ENGLISH);
+    }
+
+    #[test]
+    fn default_converter_order() {
+        use ConverterKind::*;
+        let pick = |machine: Machine| load(Config::default(), &machine).converter();
+        assert_eq!(pick(Machine::with(&[Cpp, Caffe, Cugan, Esrgan])), Some(Cugan));
+        assert_eq!(pick(Machine::with(&[Cpp, Caffe, Esrgan])), Some(Caffe));
+        assert_eq!(
+            pick(Machine {
+                cuda: false,
+                ..Machine::with(&[Cpp, Caffe, Esrgan])
+            }),
+            Some(Esrgan)
+        );
+        assert_eq!(
+            pick(Machine {
+                vulkan: false,
+                cuda: false,
+                ..all_converters()
+            }),
+            Some(Cpp)
+        );
+        assert_eq!(pick(Machine::with(&[])), None);
+    }
+
+    #[test]
+    fn saved_converter_wins_when_available() {
+        let settings = load(Config::default().snowshell("ConverterNum", "0"), &all_converters());
+        assert_eq!(settings.converter(), Some(ConverterKind::Cpp));
+        assert_eq!(settings.scale(), Scale::X1_6);
+        // Unavailable: falls back to the default order.
+        let settings = load(
+            Config::default().snowshell("ConverterNum", "1"),
+            &Machine::with(&[ConverterKind::Cpp]),
+        );
+        assert_eq!(settings.converter(), Some(ConverterKind::Cpp));
+    }
+
+    #[test]
+    fn esrgan_keeps_x2_and_x4_only() {
+        let config = |scale: &str| {
+            Config::default()
+                .snowshell("ConverterNum", "4")
+                .snowshell("Scale", scale)
+        };
+        assert_eq!(load(config("3"), &all_converters()).scale(), Scale::X2_0);
+        assert_eq!(load(config("5"), &all_converters()).scale(), Scale::X4_0);
+        assert_eq!(load(config("2"), &all_converters()).scale(), Scale::X4_0);
+        assert_eq!(load(config("99"), &all_converters()).scale(), Scale::X4_0);
+    }
+
+    #[test]
+    fn invalid_values_fall_back_like_the_cpp_version() {
+        let config = Config::default()
+            .snowshell("ConverterNum", "0")
+            .snowshell("Noise", "9")
+            .snowshell("Scale", "-3")
+            .snowshell("GPU", "5")
+            .snowshell("TTA", "2")
+            .snowshell("Export", "7")
+            .snowshell("Confirm", "3")
+            .snowshell("Lang", "42")
+            .snowshell("ScaleRatio", "");
+        let settings = load(config, &all_converters());
+        assert_eq!(settings.noise(), Noise::None);
+        assert_eq!(settings.scale(), Scale::X2_0);
+        assert_eq!(settings.gpu(), Gpu::Cpu);
+        assert_eq!(settings.tta(), Tta::Disabled);
+        assert_eq!(settings.export(), Export::SameFolder);
+        assert_eq!(settings.confirm(), Confirm::Skip);
+        assert_eq!(settings.language().index(), 0);
+        assert_eq!(settings.custom_scale_ratio(), "1.6");
+    }
+
+    #[test]
+    fn vulkan_custom_ratio_must_be_offered() {
+        let config = Config::default().snowshell("ConverterNum", "2").snowshell("Scale", "4");
+        let settings = load(config.snowshell("ScaleRatio", "1.6"), &all_converters());
+        assert_eq!(settings.scale(), Scale::Custom);
+        assert_eq!(settings.scale_ratio(), "4.0");
+
+        let config = Config::default().snowshell("ConverterNum", "2").snowshell("Scale", "4");
+        let settings = load(config.snowshell("ScaleRatio", "16.0"), &all_converters());
+        assert_eq!(settings.scale_ratio(), "16.0");
+    }
+
+    #[test]
+    fn cugan_limits_noise_at_high_scales() {
+        let mut settings = load(Config::default().snowshell("ConverterNum", "3"), &all_converters());
+        settings.set_scale(Scale::X2_0);
+        settings.set_noise(Noise::High);
+        assert_eq!(settings.noise(), Noise::High);
+        settings.set_scale(Scale::X4_0);
+        assert_eq!(settings.noise(), Noise::Low);
+        settings.set_noise(Noise::VeryHigh);
+        assert_eq!(settings.noise(), Noise::VeryHigh);
+        let menu = settings.menu_state();
+        assert_eq!(menu.noise_items_enabled, [true, true, false, false, true]);
+    }
+
+    #[test]
+    fn round_trips_through_config() {
+        let mut settings = load(Config::default().snowshell("ConverterNum", "1"), &all_converters());
+        settings.set_noise(Noise::VeryHigh);
+        settings.set_custom_scale("1.25");
+        settings.set_gpu(Gpu::Cpu);
+        settings.set_tta(Tta::Enabled);
+        settings.set_export(Export::OutputFolder);
+        settings.set_confirm(Confirm::Skip);
+        settings.set_debug(true);
+        settings.set_language(Language::from_config(3));
+        settings.set_output_ext("webp");
+
+        let mut config = Config::default();
+        for (section, key, value) in settings.to_config() {
+            config = config.with(section, key, &value);
+        }
+        assert_eq!(load(config, &all_converters()), settings);
+    }
+
+    #[test]
+    fn writes_the_cpp_keys() {
+        let settings = Settings::new(EXE_DIR);
+        let keys: Vec<_> = settings
+            .to_config()
+            .into_iter()
+            .map(|(section, key, _)| format!("{section}/{key}"))
+            .collect();
+        assert_eq!(keys.len(), 13 + 3 * 5);
+        assert!(keys.contains(&"Snowshell/ConverterNum".to_owned()));
+        assert!(keys.contains(&"Converter/realesrgan-vulkan".to_owned()));
+        assert!(keys.contains(&"CustomOption/waifu2x-caffe".to_owned()));
+    }
+
+    #[test]
+    fn custom_paths_and_options_are_read() {
+        let config = Config::default()
+            .snowshell("ConverterNum", "0")
+            .with("Converter", "waifu2x-converter-cpp", r"D:\w2x\w2x.exe")
+            .with("Model", "waifu2x-converter-cpp", "models_rgb")
+            .with("CustomOption", "waifu2x-converter-cpp", "-j 4");
+        let settings = load(config, &all_converters());
+        let backend = settings.backend(ConverterKind::Cpp);
+        assert_eq!(backend.exe_path, r"D:\w2x\w2x.exe");
+        assert_eq!(backend.model_dir, "models_rgb");
+        assert_eq!(backend.custom_option, "-j 4");
+        // The custom path does not exist on this machine, so Cpp is not selected.
+        assert!(!settings.is_available(ConverterKind::Cpp));
+        assert_eq!(settings.converter(), Some(ConverterKind::Vulkan));
+    }
+
+    #[test]
+    fn unavailable_converter_is_not_selected() {
+        let mut settings = load(Config::default(), &Machine::with(&[ConverterKind::Cpp]));
+        assert!(!settings.select_converter(ConverterKind::Vulkan, &Machine::with(&[ConverterKind::Cpp])));
+        assert_eq!(settings.converter(), Some(ConverterKind::Cpp));
+    }
+
+    #[test]
+    fn esrgan_x2_forces_tta() {
+        let mut settings = load(
+            Config::default().snowshell("ConverterNum", "4").snowshell("Scale", "3"),
+            &all_converters(),
+        );
+        assert!(settings.force_tta());
+        settings.set_tta(Tta::Enabled);
+        assert_eq!(settings.tta(), Tta::Disabled, "TTA menu is disabled while forced");
+        let menu = settings.menu_state();
+        assert!(!menu.tta_enabled);
+        assert_eq!(menu.tta_checked, Tta::Enabled);
+        assert!(settings.job_for_input(r"C:\a\b.png", true).tta);
+        assert_eq!(settings.display_rows(&Strings::default())[2].1, "ESRGAN (TTA)");
+    }
+
+    #[test]
+    fn scale_menu_matches_converter() {
+        let enabled = |kind: u8| {
+            let config = Config::default().snowshell("ConverterNum", &kind.to_string());
+            load(config, &all_converters()).menu_state().scale_items_enabled
+        };
+        // Order: x1.0, x1.5, x1.6, x2.0, custom, x4.0
+        assert_eq!(enabled(0), [true; 6]);
+        assert_eq!(enabled(2), [true, false, false, true, true, true]);
+        assert_eq!(enabled(3), [false, false, false, true, true, true]);
+        assert_eq!(enabled(4), [false, false, false, true, false, true]);
+    }
+
+    #[test]
+    fn menus_disabled_per_converter() {
+        let menu = |kind: u8| {
+            load(
+                Config::default().snowshell("ConverterNum", &kind.to_string()),
+                &all_converters(),
+            )
+            .menu_state()
+        };
+        assert!(menu(0).gpu_enabled && menu(1).gpu_enabled);
+        assert!(!menu(2).gpu_enabled && !menu(3).gpu_enabled && !menu(4).gpu_enabled);
+        assert!(menu(3).noise_enabled);
+        assert!(!menu(4).noise_enabled);
+        assert_eq!(menu(1).converter_checked, Some(ConverterKind::Caffe));
+    }
+
+    #[test]
+    fn job_for_input() {
+        let config = Config::default()
+            .snowshell("ConverterNum", "1")
+            .snowshell("Export", "1")
+            .snowshell("GPU", "1");
+        let settings = load(config, &all_converters());
+        let job = settings.job_for_input(r"C:\pics\cat.png", false);
+        assert_eq!(job.output_folder.as_deref(), Some(r"C:\pics\output"));
+        assert!(job.preserve_existing_output);
+        assert!(job.force_cpu, "waifu2x-caffe without CUDA runs on the CPU");
+        assert_eq!(job.noise_level, 1);
+        assert_eq!(job.scale_ratio, "1.6");
+        assert!(!settings.job_for_input(r"C:\pics\cat.png", true).force_cpu);
+    }
+
+    #[test]
+    fn display_rows() {
+        let strings = Language::ENGLISH.strings();
+        let mut settings = load(Config::default().snowshell("ConverterNum", "0"), &all_converters());
+        settings.set_custom_scale("1.25");
+        let rows = settings.display_rows(&strings);
+        assert_eq!(rows[0], ("Anti Noise".to_owned(), "Medium".to_owned()));
+        assert_eq!(rows[1].1, "x1.25");
+        assert_eq!(rows[2].1, "GPU");
+        settings.set_gpu(Gpu::Cpu);
+        settings.set_tta(Tta::Enabled);
+        assert_eq!(settings.display_rows(&strings)[2].1, "CPU (TTA)");
+
+        let esrgan = load(Config::default().snowshell("ConverterNum", "4"), &all_converters());
+        assert_eq!(esrgan.display_rows(&strings)[0], (String::new(), String::new()));
+    }
+
+    #[test]
+    fn rejects_empty_custom_scale() {
+        let mut settings = Settings::new(EXE_DIR);
+        assert!(!settings.set_custom_scale("  "));
+        assert_eq!(settings.scale(), Scale::X1_6);
+    }
+
+    #[test]
+    fn parses_profile_ints() {
+        assert_eq!(parse_profile_int("12"), Some(12));
+        assert_eq!(parse_profile_int("  -1"), Some(-1));
+        assert_eq!(parse_profile_int("+3x"), Some(3));
+        assert_eq!(parse_profile_int("abc"), None);
+        assert_eq!(parse_profile_int(""), None);
+        assert_eq!(parse_profile_int("99999999999"), None);
+    }
+}

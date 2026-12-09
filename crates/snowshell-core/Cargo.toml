@@ -1,0 +1,13 @@
+[package]
+name = "snowshell-core"
+description = "Platform-independent Snowshell logic: settings, converter arguments, output naming, locale."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

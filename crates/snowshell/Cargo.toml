@@ -1,0 +1,55 @@
+[package]
+name = "snowshell"
+description = "Snowshell: Win32 GUI shell for waifu2x / Real-CUGAN / Real-ESRGAN converters."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+build = "build.rs"
+
+# Windows platform layer (config.ini, processes, conversion queue); empty elsewhere.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+# Keep the released executable name of the C++ build.
+name = "waifu2x_snowshell"
+path = "src/main.rs"
+
+[[bin]]
+# Stand-in converter for the integration tests (tests/conversion.rs); not released.
+name = "snowshell-fake-converter"
+path = "src/bin/fake_converter.rs"
+test = false
+doc = false
+
+# Everything except the fake converter is Windows-only.
+[target.'cfg(windows)'.dependencies]
+snowshell-core = { path = "../snowshell-core" }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+embed-resource = "3.0"
+embed-manifest = "1.5"
+
+[lints]
+workspace = true

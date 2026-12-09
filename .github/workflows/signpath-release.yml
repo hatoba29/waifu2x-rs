@@ -36,18 +36,21 @@ jobs:
             }
           }
 
-      - name: Set up MSBuild
-        uses: microsoft/setup-msbuild@v3
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version --verbose
 
       - name: Build Snowshell
-        run: msbuild waifu2x_snowshell.sln /p:Configuration=Release /p:Platform=x86 /m /nologo
+        run: cargo build --release --locked -p snowshell --bin waifu2x_snowshell
 
       - name: Upload unsigned EXE
         id: unsigned
         uses: actions/upload-artifact@v4
         with:
           name: snowshell-unsigned
-          path: Release/waifu2x_snowshell.exe
+          path: target/release/waifu2x_snowshell.exe
           if-no-files-found: error
 
       - name: Submit release signing request
