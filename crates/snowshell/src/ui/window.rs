@@ -1,5 +1,5 @@
 //! Main window: application state, window procedure and message loop (C++ `WndProc`
-//! and `Execute` in Main.cpp).
+//! and `Execute` in the former Main.cpp).
 //!
 //! The state lives in a thread-local `RefCell` on the UI thread. Message boxes and
 //! dialogs run nested message loops that re-enter the window procedure, so the state
