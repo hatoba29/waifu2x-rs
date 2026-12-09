@@ -385,3 +385,5 @@ Icon?
 *.vc.db
 # Rust
 /target/
+# Cargo binary sources (the Visual Studio rules above ignore every bin/ folder)
+!/crates/*/src/bin/

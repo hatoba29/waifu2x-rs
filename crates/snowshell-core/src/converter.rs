@@ -142,12 +142,27 @@ impl Default for JobOption {
     }
 }
 
-/// A backend command line: arguments (without the executable) and the output path,
-/// which is always the last argument (`-o "<output>"`).
+/// A backend command line: the options (without the executable) and the output path,
+/// which is passed last as `-o "<path>"`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
-    pub args: String,
+    /// Every argument before `-o`, each followed by a space.
+    pub options: String,
+    /// Final output path.
     pub output: String,
+}
+
+impl Invocation {
+    /// The argument string writing to [`Self::output`].
+    pub fn args(&self) -> String {
+        self.args_with_output(&self.output)
+    }
+
+    /// The argument string writing to another path (the conversion first writes
+    /// to a temporary file next to the output).
+    pub fn args_with_output(&self, path: &str) -> String {
+        format!("{}-o \"{path}\"", self.options)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,8 +220,7 @@ pub fn build_invocation(
         };
         args += &format!("{flag} \"{}\" ", backend.model_dir);
     }
-    args += &format!("-o \"{output}\"");
-    Ok(Invocation { args, output })
+    Ok(Invocation { options: args, output })
 }
 
 /// Argument string and output name under construction.
@@ -371,7 +385,7 @@ mod tests {
 
     fn check(kind: ConverterKind, backend: &Backend, job: &JobOption, args: &str, output: &str) {
         let invocation = build_invocation(kind, backend, job).expect("invocation");
-        assert_eq!(invocation.args, args, "{kind:?} args");
+        assert_eq!(invocation.args(), args, "{kind:?} args");
         assert_eq!(invocation.output, output, "{kind:?} output");
     }
 
@@ -556,6 +570,15 @@ mod tests {
         };
         let invocation = build_invocation(ConverterKind::Vulkan, &backend("", ""), &job).unwrap();
         assert_eq!(invocation.output, r"C:\pics\cat_png_waifu2x.png");
+    }
+
+    #[test]
+    fn redirects_output() {
+        let invocation = build_invocation(ConverterKind::Vulkan, &backend("", ""), &job(1, "2.0")).unwrap();
+        assert_eq!(
+            invocation.args_with_output(r"C:\pics\snw1.tmp.png"),
+            r#"-i "C:\pics\cat.png" -t 128 -n 1 -s 2.0 -o "C:\pics\snw1.tmp.png""#
+        );
     }
 
     #[test]

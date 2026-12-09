@@ -6,7 +6,13 @@ mod ui;
 
 #[cfg(windows)]
 fn main() {
-    std::process::exit(ui::window::run());
+    let mut args = std::env::args_os().skip(1);
+    let code = match (args.next(), args.next()) {
+        // Child process showing the conversion log (see snowshell::console).
+        (Some(arg), None) if arg == snowshell::console::CONSOLE_ARG => snowshell::console::run_console(),
+        _ => ui::window::run(),
+    };
+    std::process::exit(code);
 }
 
 /// Lets `cargo build/test --workspace` succeed on non-Windows hosts, where only

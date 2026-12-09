@@ -152,6 +152,7 @@ version = "3.0.0-alpha.0"
 dependencies = [
  "embed-manifest",
  "embed-resource",
+ "snowshell-core",
  "windows",
 ]
 
