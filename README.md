@@ -16,7 +16,7 @@ This is GUI Shell for [waifu2x-converter-cpp](https://github.com/DeadSix27/waifu
 
  <br/>
 You can use Snowshell to make your image better. <br/>
-Snowshell uses C++ and Win32API. 
+Snowshell is written in Rust and uses the Win32 API (Windows 10 or later, 64-bit). 
 
 # Usage
 Just drag & drop your image files (or folder) in to Snowshell! (multiple image supports) <br/>
@@ -84,3 +84,28 @@ To change your conversion setting, select option at menu bar. <br/>
 > 3-5. realesrgan-vulkan: [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) <br/>
 > 4. If you want to ignore/override settings that Snowshell supports, add -- to end of optionstring to ignore all settings.<br/>
 > 4-1. you cannot override input file name because it is nessesory to make Snowshell works.
+
+## When a Conversion Fails
+> Snowshell shows a summary and writes the details (command line, exit code and converter output) to `error.log` next to `waifu2x_snowshell.exe`. <br/>
+> Please attach `error.log` when you report a conversion problem.
+
+# Building from Source
+Snowshell is a Cargo workspace:
+- `crates/snowshell-core`: settings, converter command lines, output names, translations and error reports (platform independent)
+- `crates/snowshell`: the Windows application (`waifu2x_snowshell.exe`)
+
+```
+cargo build --release -p snowshell --bin waifu2x_snowshell
+```
+
+The executable is written to `target/release/waifu2x_snowshell.exe`. Put it next to the converter folders (`waifu2x-ncnn-vulkan`, `realcugan-vulkan`, ...) to use it.
+
+To test:
+
+```
+cargo test --workspace
+```
+
+On Linux, this tests `snowshell-core` only. The Windows tests also run the conversion pipeline against a fake converter. They can be run from WSL with `--target x86_64-pc-windows-gnu` (requires mingw-w64).
+
+Translations are in `crates/snowshell-core/lang` (UTF-8, `KEY=value`). Keys missing from a language fall back to English.
