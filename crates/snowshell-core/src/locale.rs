@@ -209,6 +209,8 @@ strings! {
     convert_error_log_failed = "STRING_TEXT_CONVERT_ERROR_LOG_FAILED",
     convert_process_failed = "STRING_TEXT_CONVERT_PROCESS_FAILED",
     convert_output_failed = "STRING_TEXT_CONVERT_OUTPUT_FAILED",
+    convert_encode_failed = "STRING_TEXT_CONVERT_ENCODE_FAILED",
+    convert_image_too_large = "STRING_TEXT_CONVERT_IMAGE_TOO_LARGE",
 }
 
 #[cfg(test)]

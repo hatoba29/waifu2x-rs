@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 
 use crate::cmdline::describe_args;
+use crate::encode::EncodeError;
 use crate::locale::Strings;
 
 /// Bytes kept from the end of each backend output stream.
@@ -109,6 +110,9 @@ pub enum Stage {
     BackendError,
     ValidateOutput,
     EmptyOutput,
+    ReadOutput,
+    EncodeOutput,
+    WriteOutput,
     PublishOutput,
     Cancelled,
 }
@@ -128,6 +132,9 @@ impl Stage {
             Self::BackendError => "backend_error",
             Self::ValidateOutput => "validate_output",
             Self::EmptyOutput => "empty_output",
+            Self::ReadOutput => "read_output",
+            Self::EncodeOutput => "encode_output",
+            Self::WriteOutput => "write_output",
             Self::PublishOutput => "publish_output",
             Self::Cancelled => "cancelled",
         }
@@ -173,6 +180,8 @@ pub struct ConversionFailure {
     pub stderr: TailBuffer,
     /// Vulkan error line found in stderr.
     pub backend_error: Option<String>,
+    /// Why Snowshell could not encode the converter output.
+    pub encode_error: Option<EncodeError>,
 }
 
 impl ConversionFailure {
@@ -196,6 +205,7 @@ impl ConversionFailure {
             stdout: TailBuffer::default(),
             stderr: TailBuffer::default(),
             backend_error: None,
+            encode_error: None,
         }
     }
 
@@ -220,7 +230,12 @@ impl ConversionFailure {
 
     /// One-line reason for the error dialog.
     fn reason(&self, strings: &Strings, describe_error: &dyn Fn(u32) -> String) -> String {
-        let reason = if let Some(error) = self.windows_error {
+        let reason = if let Some(error) = &self.encode_error {
+            match error {
+                EncodeError::TooLarge { limit, .. } => format!("{} ({limit} px)", strings.convert_image_too_large),
+                EncodeError::Decode(_) | EncodeError::Encode(_) => strings.convert_encode_failed.clone(),
+            }
+        } else if let Some(error) = self.windows_error {
             describe_error(error)
         } else if let Some(line) = &self.backend_error {
             line.clone()
@@ -361,6 +376,9 @@ pub fn log_entry(number: usize, failure: &ConversionFailure, describe_error: &dy
     }
     if let Some(line) = &failure.backend_error {
         writeln!(text, "Backend error: {line}").unwrap();
+    }
+    if let Some(error) = &failure.encode_error {
+        writeln!(text, "Encode error: {error}").unwrap();
     }
     for (name, stream) in [("stdout", &failure.stdout), ("stderr", &failure.stderr)] {
         let note = if stream.truncated() {

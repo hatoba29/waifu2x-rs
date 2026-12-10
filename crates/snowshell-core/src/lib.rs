@@ -5,6 +5,7 @@
 
 pub mod cmdline;
 pub mod converter;
+pub mod encode;
 pub mod failure;
 pub mod locale;
 pub mod naming;

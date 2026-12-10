@@ -6,6 +6,7 @@
 //! option from config.ini is inserted verbatim (it may hold quotes or `--`).
 
 use crate::cmdline::has_esrgan_model_option;
+use crate::encode::Encoding;
 use crate::naming;
 
 /// Converter `noise_level` meaning "no noise reduction".
@@ -114,6 +115,9 @@ pub struct JobOption {
     pub force_cpu: bool,
     /// Output extension without the dot.
     pub output_ext: String,
+    /// Set when Snowshell encodes the output from a PNG the converter writes
+    /// (see [`crate::encode`]); `None` = the converter writes the output itself.
+    pub encoding: Option<Encoding>,
     /// When set, the output goes into this folder instead of next to the input.
     pub output_folder: Option<String>,
     /// Omit the `_noise1_scale_x2_0`-style labels from the output name.
@@ -134,6 +138,7 @@ impl Default for JobOption {
             tile_size: 128,
             force_cpu: false,
             output_ext: "png".to_owned(),
+            encoding: None,
             output_folder: None,
             no_label: false,
             preserve_existing_output: false,

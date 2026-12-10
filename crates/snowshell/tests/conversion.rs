@@ -15,7 +15,9 @@ use snowshell::input;
 use snowshell::probe::ReportContext;
 use snowshell::worker::{Job, Worker, WorkerConfig, WorkerEvent};
 use snowshell_core::converter::{Backend, ConverterKind, JobOption, build_invocation};
+use snowshell_core::encode::{EncodeError, Encoding};
 use snowshell_core::failure::{ErrorNotice, Stage};
+use snowshell_core::locale::Language;
 use snowshell_core::naming;
 use snowshell_core::settings::{ConfigSource, Export, Settings};
 
@@ -153,6 +155,88 @@ fn converts_through_a_temporary_file() {
     assert_eq!(fs::read(&output).unwrap(), IMAGE);
     assert_eq!(dir.leftover_temp_files(), Vec::<String>::new());
     assert!(!Path::new(&dir.file("error.log")).exists());
+}
+
+/// A real 16x16 RGBA PNG with a transparent column.
+fn real_png() -> Vec<u8> {
+    let data: Vec<u8> = (0..16 * 16u32)
+        .flat_map(|i| [(i * 3) as u8, (i * 5) as u8, 128, if i % 16 == 0 { 0 } else { 255 }])
+        .collect();
+    let mut output = Vec::new();
+    let mut encoder = png::Encoder::new(&mut output, 16, 16);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&data).unwrap();
+    writer.finish().unwrap();
+    output
+}
+
+fn encoded_job_option(input: &str, ext: &str, encoding: Encoding) -> JobOption {
+    JobOption {
+        output_ext: ext.to_owned(),
+        encoding: Some(encoding),
+        ..job_option(input)
+    }
+}
+
+#[test]
+fn encodes_the_output_from_the_converters_png() {
+    let dir = TestDir::new("encode");
+    let input = dir.file("a.png");
+    fs::write(&input, real_png()).unwrap();
+    let exe = dir.fake_converter();
+
+    let jpeg = job(
+        &exe,
+        "",
+        encoded_job_option(&input, "jpg", Encoding::Jpeg { quality: 80 }),
+    );
+    let jpeg_output = expected_output(&jpeg);
+    assert!(jpeg_output.ends_with(".jpg"));
+    assert!(run_one(&dir, jpeg).is_none());
+    assert!(fs::read(&jpeg_output).unwrap().starts_with(&[0xFF, 0xD8, 0xFF]));
+
+    let webp = job(
+        &exe,
+        "",
+        encoded_job_option(&input, "webp", Encoding::Webp { quality: None }),
+    );
+    let webp_output = expected_output(&webp);
+    assert!(run_one(&dir, webp).is_none());
+    let webp_data = fs::read(&webp_output).unwrap();
+    assert!(webp_data.starts_with(b"RIFF") && &webp_data[8..12] == b"WEBP");
+
+    assert_eq!(dir.leftover_temp_files(), Vec::<String>::new());
+    assert!(!Path::new(&dir.file("error.log")).exists());
+}
+
+#[test]
+fn reports_encode_failures() {
+    let dir = TestDir::new("encode-failure");
+    let input = dir.file("a.png");
+    // The fake converter copies this, so the "converted" PNG cannot be decoded.
+    fs::write(&input, IMAGE).unwrap();
+    let job = job(
+        &dir.fake_converter(),
+        "",
+        encoded_job_option(&input, "jpg", Encoding::Jpeg { quality: 90 }),
+    );
+
+    let notice = expect_failure(&dir, job, Stage::EncodeOutput);
+    assert!(matches!(
+        notice.first_failure.encode_error,
+        Some(EncodeError::Decode(_))
+    ));
+    let strings = Language::ENGLISH.strings();
+    let message = notice.message(&strings, &|code| format!("error {code}"));
+    assert!(message.contains(&strings.convert_encode_failed), "{message}");
+    let log = fs::read_to_string(dir.file("error.log")).unwrap();
+    assert!(log.contains("Stage: encode_output"), "{log}");
+    assert!(
+        log.contains("Encode error: cannot read the converter's PNG output"),
+        "{log}"
+    );
 }
 
 #[test]

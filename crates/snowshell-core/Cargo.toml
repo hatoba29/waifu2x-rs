@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+jpeg-encoder = "0.6"
+libwebp-sys = { version = "0.14", default-features = false }
+png = "0.18"
 
 [lints]
 workspace = true
