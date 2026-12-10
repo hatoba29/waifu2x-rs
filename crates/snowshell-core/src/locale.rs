@@ -209,7 +209,6 @@ strings! {
     convert_error_log_failed = "STRING_TEXT_CONVERT_ERROR_LOG_FAILED",
     convert_process_failed = "STRING_TEXT_CONVERT_PROCESS_FAILED",
     convert_output_failed = "STRING_TEXT_CONVERT_OUTPUT_FAILED",
-    convert_thread_failed = "STRING_TEXT_CONVERT_THREAD_FAILED",
 }
 
 #[cfg(test)]
@@ -242,10 +241,14 @@ mod tests {
 
     #[test]
     fn missing_keys_fall_back_to_english() {
-        let japanese = Language::from_config(2).strings();
-        assert_eq!(japanese.menu_file, "ファイル・実行");
-        assert_eq!(japanese.convert_error_title, "Conversion error");
-        assert_eq!(japanese.text_tab, 12);
+        // Every bundled language is complete, so use a partial one, layered the way
+        // `Language::strings` does it.
+        let mut partial = Strings::default();
+        apply(&mut partial, LANGUAGES[ENGLISH.index()].source);
+        apply(&mut partial, "STRING_MENU_FILE=ファイル\nINT_TEXT_TAB=12\n");
+        assert_eq!(partial.menu_file, "ファイル");
+        assert_eq!(partial.convert_error_title, "Conversion error");
+        assert_eq!(partial.text_tab, 12);
     }
 
     #[test]
