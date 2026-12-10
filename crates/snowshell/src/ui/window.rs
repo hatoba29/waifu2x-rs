@@ -554,7 +554,7 @@ fn on_command(hwnd: HWND, id: u16, notification: u32, control: HWND) {
             }
         }
         ID_MENU_CONFIRM_DEBUG => change(|app| app.settings.set_debug(!app.settings.debug())),
-        ID_MENU_LANG_KO..=ID_MENU_LANG_RUS => {
+        ID_MENU_LANG_KO..=ID_MENU_LANG_CN => {
             if let Some(language) = Language::from_index(usize::from(id - ID_MENU_LANG_KO)) {
                 change(|app| app.set_language(language));
             }

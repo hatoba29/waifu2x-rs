@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::w;
 
-use super::ids::{IDB_BITMAP1, IDB_BITMAP2, IDB_BITMAP3, IDB_BITMAP4, IDB_BITMAP5, int_resource};
+use super::ids::{IDB_BITMAP1, IDB_BITMAP2, IDB_BITMAP3, IDB_BITMAP4, int_resource};
 
 const TEXT_COLOR: COLORREF = rgb(0xef, 0xef, 0xef);
 const BORDER_COLOR: COLORREF = rgb(0x21, 0x21, 0x21);
@@ -70,15 +70,13 @@ impl Fonts {
     }
 }
 
-/// Loads the background for a language. The C++ version forgot the Portuguese
-/// bitmap at startup and only used it after switching languages.
+/// Loads the background for a language.
 pub fn load_background(instance: HINSTANCE, background: Background) -> Option<GdiObject<HBITMAP>> {
     let id = match background {
         Background::Default => IDB_BITMAP1,
         Background::Korean => IDB_BITMAP2,
         Background::Japanese => IDB_BITMAP3,
         Background::Chinese => IDB_BITMAP4,
-        Background::Portuguese => IDB_BITMAP5,
     };
     // SAFETY: loads a bitmap resource of this module; failure returns a null handle.
     let bitmap = unsafe { LoadBitmapW(Some(instance), int_resource(id)) };

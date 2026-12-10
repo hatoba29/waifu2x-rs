@@ -752,7 +752,7 @@ mod tests {
         assert_eq!(settings.tta(), Tta::Disabled);
         assert_eq!(settings.export(), Export::SameFolder);
         assert_eq!(settings.confirm(), Confirm::Skip);
-        assert_eq!(settings.language().index(), 0);
+        assert_eq!(settings.language(), Language::ENGLISH);
         assert_eq!(settings.custom_scale_ratio(), "1.6");
     }
 
