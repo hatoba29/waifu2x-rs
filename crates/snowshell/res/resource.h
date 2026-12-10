@@ -8,7 +8,6 @@
 #define IDB_BITMAP2                     104
 #define IDB_BITMAP3                     105
 #define IDB_BITMAP4                     106
-#define IDB_BITMAP5                     107
 #define IDD_DIALOG1                     131
 #define IDD_DIALOG2                     133
 #define IDD_DIALOG3                     134
@@ -44,12 +43,6 @@
 #define ID_MENU_LANG_EN                 40051
 #define ID_MENU_LANG_JP                 40052
 #define ID_MENU_LANG_CN                 40053
-#define ID_MENU_LANG_DE                 40054
-#define ID_MENU_LANG_SV                 40055
-#define ID_MENU_LANG_PT                 40056
-#define ID_MENU_LANG_UKR                40057
-#define ID_MENU_LANG_SW                 40058
-#define ID_MENU_LANG_RUS                40059
 #define ID_MENU_CONVERTER_CPP           40070
 #define ID_MENU_CONVERTER_CAFFE         40071
 #define ID_MENU_CONVERTER_VULKAN        40072

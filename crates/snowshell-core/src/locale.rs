@@ -11,7 +11,6 @@ pub enum Background {
     Korean,
     Japanese,
     Chinese,
-    Portuguese,
 }
 
 struct LanguageEntry {
@@ -32,24 +31,18 @@ macro_rules! language {
 
 /// Indexed by the config.ini `Lang` value and the Language menu position.
 ///
-/// TODO: index 8 repeats Swedish and `lang/Spanish.ini` is unused; this mirrors the
-/// C++ version until it is decided whether index 8 should become Spanish.
-const LANGUAGES: [LanguageEntry; 10] = [
+/// Versions before 3.1 also had German (4), Swedish (5, 8), Portuguese (6),
+/// Ukrainian (7) and Russian (9); those values now select English.
+const LANGUAGES: [LanguageEntry; 4] = [
     language!("Korean.ini", Korean),
     language!("English.ini", Default),
     language!("Japanese.ini", Japanese),
     language!("Chinese.ini", Chinese),
-    language!("German.ini", Default),
-    language!("Swedish.ini", Default),
-    language!("Portuguese.ini", Portuguese),
-    language!("Ukrainian.ini", Default),
-    language!("Swedish.ini", Default),
-    language!("Russian.ini", Default),
 ];
 
 const ENGLISH: Language = Language(1);
 
-/// A UI language, identified by its config.ini `Lang` index (0..=9).
+/// A UI language, identified by its config.ini `Lang` index (0..=3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Language(u8);
 
@@ -57,13 +50,13 @@ impl Language {
     pub const COUNT: usize = LANGUAGES.len();
     pub const ENGLISH: Self = ENGLISH;
 
-    /// Reads the config.ini `Lang` value. Out-of-range values select Korean (index 0),
-    /// as in the C++ version; a missing value is handled by the caller.
+    /// Reads the config.ini `Lang` value. Out-of-range values, including removed
+    /// languages, select English; a missing value is handled by the caller.
     pub fn from_config(value: i32) -> Self {
-        match u8::try_from(value) {
-            Ok(index) if usize::from(index) < Self::COUNT => Self(index),
-            _ => Self(0),
-        }
+        u8::try_from(value)
+            .ok()
+            .filter(|&i| usize::from(i) < Self::COUNT)
+            .map_or(ENGLISH, Self)
     }
 
     /// Menu position of the language menu item.
@@ -216,14 +209,11 @@ strings! {
     convert_error_log_failed = "STRING_TEXT_CONVERT_ERROR_LOG_FAILED",
     convert_process_failed = "STRING_TEXT_CONVERT_PROCESS_FAILED",
     convert_output_failed = "STRING_TEXT_CONVERT_OUTPUT_FAILED",
-    convert_thread_failed = "STRING_TEXT_CONVERT_THREAD_FAILED",
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SPANISH: &str = include_str!("../lang/Spanish.ini");
 
     fn keys(source: &str) -> Vec<&str> {
         parse(source).map(|(key, _)| key).collect()
@@ -240,11 +230,8 @@ mod tests {
 
     #[test]
     fn every_language_uses_only_known_keys() {
-        let sources = LANGUAGES
-            .iter()
-            .map(|entry| (entry.file, entry.source))
-            .chain([("Spanish.ini", SPANISH)]);
-        for (file, source) in sources {
+        for entry in &LANGUAGES {
+            let (file, source) = (entry.file, entry.source);
             let mut strings = Strings::default();
             for (key, value) in parse(source) {
                 assert!(strings.set(key, value), "{file}: unknown or invalid key {key}");
@@ -254,10 +241,14 @@ mod tests {
 
     #[test]
     fn missing_keys_fall_back_to_english() {
-        let german = Language::from_config(4).strings();
-        assert_eq!(german.menu_file, "Datei");
-        assert_eq!(german.convert_error_title, "Conversion error");
-        assert_eq!(german.text_tab, 18);
+        // Every bundled language is complete, so use a partial one, layered the way
+        // `Language::strings` does it.
+        let mut partial = Strings::default();
+        apply(&mut partial, LANGUAGES[ENGLISH.index()].source);
+        apply(&mut partial, "STRING_MENU_FILE=ファイル\nINT_TEXT_TAB=12\n");
+        assert_eq!(partial.menu_file, "ファイル");
+        assert_eq!(partial.convert_error_title, "Conversion error");
+        assert_eq!(partial.text_tab, 12);
     }
 
     #[test]
@@ -278,26 +269,28 @@ mod tests {
     #[test]
     fn maps_config_values() {
         assert_eq!(Language::from_config(1), Language::ENGLISH);
-        assert_eq!(Language::from_config(9).file_name(), "Russian.ini");
-        // Out of range selects Korean, as before.
-        assert_eq!(Language::from_config(10).index(), 0);
-        assert_eq!(Language::from_config(-5).index(), 0);
-        assert_eq!(Language::from_index(10), None);
+        assert_eq!(Language::from_config(3).file_name(), "Chinese.ini");
+        // Removed languages (4..=9) and other out-of-range values select English.
+        for removed in 4..=9 {
+            assert_eq!(Language::from_config(removed), Language::ENGLISH);
+        }
+        assert_eq!(Language::from_config(-5), Language::ENGLISH);
+        assert_eq!(Language::from_index(4), None);
     }
 
     #[test]
     fn detects_os_language() {
         assert_eq!(Language::from_os_language("Korean").map(Language::index), Some(0));
         assert_eq!(Language::from_os_language("Japanese").map(Language::index), Some(2));
-        assert_eq!(Language::from_os_language("Swedish").map(Language::index), Some(5));
-        assert_eq!(Language::from_os_language("French"), None);
+        assert_eq!(Language::from_os_language("Chinese").map(Language::index), Some(3));
+        assert_eq!(Language::from_os_language("German"), None);
         assert_eq!(Language::from_os_language(""), None);
     }
 
     #[test]
     fn picks_backgrounds() {
         assert_eq!(Language::from_config(0).background(), Background::Korean);
-        assert_eq!(Language::from_config(6).background(), Background::Portuguese);
-        assert_eq!(Language::from_config(7).background(), Background::Default);
+        assert_eq!(Language::from_config(1).background(), Background::Default);
+        assert_eq!(Language::from_config(3).background(), Background::Chinese);
     }
 }
