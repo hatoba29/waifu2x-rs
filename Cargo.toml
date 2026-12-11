@@ -8,7 +8,7 @@ version = "3.0.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
-repository = "https://github.com/YukihoAA/waifu2x_snowshell"
+repository = "https://github.com/hatoba29/waifu2x-rs"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
