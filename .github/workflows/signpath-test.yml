@@ -43,14 +43,14 @@ jobs:
           rustc --version --verbose
 
       - name: Build Snowshell
-        run: cargo build --release --locked -p snowshell --bin waifu2x_snowshell
+        run: cargo build --release --locked -p snowshell --bin waifu2x-rs
 
       - name: Upload unsigned EXE
         id: unsigned
         uses: actions/upload-artifact@v4
         with:
           name: snowshell-unsigned
-          path: target/release/waifu2x_snowshell.exe
+          path: target/release/waifu2x-rs.exe
           if-no-files-found: error
 
       - name: Submit test signing request
@@ -68,7 +68,7 @@ jobs:
       - name: Create test-signed ZIP
         shell: pwsh
         run: |
-          $exe = (Resolve-Path -LiteralPath 'signed/waifu2x_snowshell.exe').Path
+          $exe = (Resolve-Path -LiteralPath 'signed/waifu2x-rs.exe').Path
           $version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
           if ($version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
             throw "Unexpected product version: $version"
@@ -83,7 +83,7 @@ jobs:
           )
           try {
             [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-              $archive, $exe, 'waifu2x_snowshell.exe',
+              $archive, $exe, 'waifu2x-rs.exe',
               [System.IO.Compression.CompressionLevel]::Optimal
             ) | Out-Null
             foreach ($directory in @(

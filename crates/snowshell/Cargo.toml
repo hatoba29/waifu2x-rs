@@ -14,7 +14,7 @@ path = "src/lib.rs"
 
 [[bin]]
 # Keep the released executable name of the C++ build.
-name = "waifu2x_snowshell"
+name = "waifu2x-rs"
 path = "src/main.rs"
 
 [[bin]]
