@@ -49,9 +49,17 @@ pub struct EditFrame {
     pub invalid: bool,
 }
 
+/// Radio buttons in a panel row, placed at [`Layout::radios`].
+pub struct Radios {
+    pub texts: Vec<String>,
+    pub selected: Option<usize>,
+    pub enabled: bool,
+}
+
 pub struct PanelRow {
     pub label: String,
     pub edit: Option<EditFrame>,
+    pub radios: Option<Radios>,
 }
 
 /// Conversion progress shown in the drop area.
@@ -385,9 +393,64 @@ unsafe fn draw_panel(hdc: HDC, scene: &Scene) {
                 };
                 round_rect(hdc, &control, px(6), Some(theme::INPUT), Some(border));
             }
+            if let Some(radios) = &row.radios {
+                draw_radios(hdc, scene, radios);
+            }
             if index + 1 < scene.rows.len() {
                 hline(rect.bottom - 1, theme::HOVER);
             }
+        }
+    }
+}
+
+/// Circle diameter of a radio button and the space between it and its text.
+pub const RADIO_SIZE: i32 = 14;
+const RADIO_DOT: i32 = 6;
+pub const RADIO_TEXT_GAP: i32 = 6;
+
+/// # Safety
+/// `hdc` must be a valid DC and the scene's fonts valid.
+unsafe fn draw_radios(hdc: HDC, scene: &Scene, radios: &Radios) {
+    let layout = &scene.layout;
+    let px = |value: i32| layout.px(value);
+    for (index, (label, rect)) in radios.texts.iter().zip(&layout.radios).enumerate() {
+        let selected = radios.selected == Some(index);
+        let hot = radios.enabled && scene.hot == Hit::Radio(index);
+        let middle = (rect.top + rect.bottom) / 2;
+        let circle = |size: i32| {
+            let left = rect.left + (px(RADIO_SIZE) - px(size)) / 2;
+            let top = middle - px(size) / 2;
+            RECT {
+                left,
+                top,
+                right: left + px(size),
+                bottom: top + px(size),
+            }
+        };
+        let (border, text_color) = match (radios.enabled, selected, hot) {
+            (false, _, _) => (theme::LINE, theme::DIM),
+            (true, true, _) => (theme::BLUE, if hot { theme::BRIGHT } else { theme::FG }),
+            (true, false, true) => (theme::FG, theme::BRIGHT),
+            (true, false, false) => (theme::DIM, theme::FG),
+        };
+        // SAFETY: as for the caller.
+        unsafe {
+            round_rect(
+                hdc,
+                &circle(RADIO_SIZE),
+                px(RADIO_SIZE),
+                Some(theme::INPUT),
+                Some(border),
+            );
+            if selected {
+                let dot = if radios.enabled { theme::BLUE } else { theme::DIM };
+                round_rect(hdc, &circle(RADIO_DOT), px(RADIO_DOT), Some(dot), None);
+            }
+            let text_rect = RECT {
+                left: rect.left + px(RADIO_SIZE + RADIO_TEXT_GAP),
+                ..*rect
+            };
+            text(hdc, scene.fonts.body, label, text_rect, text_color, DT_LEFT);
         }
     }
 }

@@ -52,6 +52,8 @@ pub enum Hit {
     Drop,
     Bar,
     Tab(usize),
+    /// A radio button of the panel, by position in [`Layout::radios`].
+    Radio(usize),
 }
 
 impl Hit {
@@ -80,6 +82,10 @@ pub struct Layout {
     pub tabs: Vec<RECT>,
     /// Full-width rows of the visible tab.
     pub rows: Vec<RECT>,
+    /// Radio buttons (circle and text) in the visible rows, placed by the window.
+    pub radios: Vec<RECT>,
+    /// Whether the radio buttons react to the mouse.
+    pub radios_enabled: bool,
     /// Left edge of the controls in the rows.
     control_left: i32,
 }
@@ -140,6 +146,8 @@ impl Layout {
             tab_row,
             tabs,
             rows,
+            radios: Vec::new(),
+            radios_enabled: false,
             control_left: px(CONTROL_LEFT).max(px(MARGIN + LABEL_GAP) + label_width),
         }
     }
@@ -180,6 +188,8 @@ impl Layout {
             Hit::Bar
         } else if let Some(tab) = self.tabs.iter().position(inside) {
             Hit::Tab(tab)
+        } else if let Some(radio) = self.radios.iter().position(inside).filter(|_| self.radios_enabled) {
+            Hit::Radio(radio)
         } else {
             Hit::None
         }
@@ -213,6 +223,29 @@ mod tests {
         let tab = layout.tabs[1];
         assert_eq!(layout.hit(tab.left + 1, tab.top + 1), Hit::Tab(1));
         assert_eq!(layout.hit(5, layout.rows[0].top + 5), Hit::None);
+    }
+
+    #[test]
+    fn hits_enabled_radios_only() {
+        let mut layout = Layout::new(96, true, &[], 2, 80);
+        let frame = layout.control(&layout.rows[1]);
+        layout.radios = vec![
+            RECT {
+                right: frame.left + 60,
+                ..frame
+            },
+            RECT {
+                left: frame.left + 80,
+                right: frame.left + 140,
+                ..frame
+            },
+        ];
+        let y = frame.top + 2;
+        assert_eq!(layout.hit(frame.left + 90, y), Hit::None, "disabled");
+        layout.radios_enabled = true;
+        assert_eq!(layout.hit(frame.left + 1, y), Hit::Radio(0));
+        assert_eq!(layout.hit(frame.left + 90, y), Hit::Radio(1));
+        assert_eq!(layout.hit(frame.left + 70, y), Hit::None, "between the buttons");
     }
 
     #[test]

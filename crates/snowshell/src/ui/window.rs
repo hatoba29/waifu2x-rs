@@ -27,7 +27,7 @@ use snowshell_core::converter::{ConverterKind, JobOption};
 use snowshell_core::failure::ErrorNotice;
 use snowshell_core::locale::Strings;
 use snowshell_core::panel::{self, Choices, Field, Row, Tab};
-use snowshell_core::settings::{Confirm, Export, Scale, Settings};
+use snowshell_core::settings::{Confirm, Export, MAX_AFFIX_LENGTH, Scale, Settings};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateSolidBrush, GetDC, HDC, InvalidateRect, ReleaseDC, ScreenToClient, SetBkColor, SetTextColor,
@@ -62,7 +62,7 @@ use super::dragdrop;
 use super::ids::*;
 use super::layout::{EDIT_PADDING, Hit, ICON_SIZE, Layout};
 use super::message::{self, Icon, Labels};
-use super::paint::{self, Busy, EditFrame, FontSet, PanelRow, Scene};
+use super::paint::{self, Busy, EditFrame, FontSet, PanelRow, Radios, Scene};
 use super::theme::{self, Fonts, scale};
 
 /// A captioned window (for the taskbar, Alt+Tab, snapping and the minimize
@@ -89,11 +89,12 @@ const WM_APP_DROP: u32 = WM_APP + 6;
 const ID_FIRST_FIELD: u16 = 1000;
 const ID_RATIO_EDIT: u16 = 1100;
 const ID_FOLDER_EDIT: u16 = 1101;
+const ID_AFFIX_EDIT: u16 = 1102;
 /// Title bar icon menu commands.
 const MENU_ABOUT: usize = 1;
 const MENU_QUIT: usize = 2;
 
-const FIELDS: [Field; 12] = [
+const FIELDS: [Field; 13] = [
     Field::Converter,
     Field::Noise,
     Field::Scale,
@@ -103,6 +104,7 @@ const FIELDS: [Field; 12] = [
     Field::Format,
     Field::Quality,
     Field::Export,
+    Field::NameMode,
     Field::Confirm,
     Field::Language,
     Field::Debug,
@@ -114,6 +116,8 @@ const ITEM_HEIGHT: i32 = 28;
 const RATIO_LIMIT: usize = 16;
 /// Longest folder name (a path component).
 const FOLDER_LIMIT: usize = 255;
+/// Space between two radio buttons.
+const RADIO_GAP: i32 = 20;
 
 /// `ERROR_NO_UNICODE_TRANSLATION`, for dropped paths that are not valid UTF-16.
 const ERROR_NO_UNICODE_TRANSLATION: u32 = 1113;
@@ -172,6 +176,7 @@ struct App {
     combos: Vec<Combo>,
     ratio: Edit,
     folder: Edit,
+    affix: Edit,
     /// Text box line height for the current font.
     line_height: i32,
 }
@@ -337,6 +342,10 @@ impl App {
             hwnd: controls::create_edit(hwnd, instance, ID_FOLDER_EDIT, FOLDER_LIMIT)?,
             invalid: false,
         };
+        let affix = Edit {
+            hwnd: controls::create_edit(hwnd, instance, ID_AFFIX_EDIT, MAX_AFFIX_LENGTH)?,
+            invalid: false,
+        };
 
         let failures = Arc::new(Mutex::new(VecDeque::new()));
         let worker = {
@@ -388,6 +397,7 @@ impl App {
             combos,
             ratio,
             folder,
+            affix,
             line_height: 0,
         };
         app.apply_fonts();
@@ -407,6 +417,7 @@ impl App {
         }
         controls::set_font(self.ratio.hwnd, body);
         controls::set_font(self.folder.hwnd, body);
+        controls::set_font(self.affix.hwnd, body);
         self.line_height = with_dc(self.hwnd, |hdc| {
             // SAFETY: the DC and font are valid during the call.
             unsafe { paint::line_height(hdc, body) }
@@ -451,6 +462,7 @@ impl App {
         for (edit, value) in [
             (&mut self.ratio, settings.custom_scale_ratio()),
             (&mut self.folder, settings.output_dir_name()),
+            (&mut self.affix, settings.affix_text()),
         ] {
             if edit.hwnd != focus {
                 edit.invalid = false;
@@ -465,6 +477,12 @@ impl App {
         let _ = unsafe { EnableWindow(self.folder.hwnd, folder_enabled) };
         if !folder_enabled {
             self.folder.invalid = false;
+        }
+        let affix_enabled = panel::affix_enabled(settings);
+        // SAFETY: enables or disables a child control.
+        let _ = unsafe { EnableWindow(self.affix.hwnd, affix_enabled) };
+        if !affix_enabled {
+            self.affix.invalid = false;
         }
         self.rows = panel::rows(self.tab, settings);
         self.relayout(None);
@@ -506,6 +524,7 @@ impl App {
         });
         let rows = if self.expanded { self.rows.len() } else { 0 };
         self.layout = Layout::new(self.dpi, self.expanded, &tab_widths, rows, label_width);
+        self.place_radios();
 
         let (width, height) = (self.layout.width, self.layout.height);
         // SAFETY: resizes our own window; with no frame, window size = client size.
@@ -544,23 +563,25 @@ impl App {
                             visible.push(combo.hwnd);
                         }
                     }
-                    Row::CustomRatioText | Row::OutputDirName => {
-                        let edit = if *row == Row::OutputDirName {
-                            self.folder.hwnd
-                        } else {
-                            self.ratio.hwnd
+                    Row::CustomRatioText | Row::OutputDirName | Row::AffixText => {
+                        let edit = match *row {
+                            Row::OutputDirName => self.folder.hwnd,
+                            Row::AffixText => self.affix.hwnd,
+                            _ => self.ratio.hwnd,
                         };
                         controls::place_edit(edit, &frame, self.px(EDIT_PADDING), self.line_height);
                         visible.push(edit);
                     }
+                    // Drawn by the window; see `place_radios`.
+                    Row::AffixPosition => {}
                 }
             }
         }
-        let all = self
-            .combos
-            .iter()
-            .map(|combo| combo.hwnd)
-            .chain([self.ratio.hwnd, self.folder.hwnd]);
+        let all =
+            self.combos
+                .iter()
+                .map(|combo| combo.hwnd)
+                .chain([self.ratio.hwnd, self.folder.hwnd, self.affix.hwnd]);
         for control in all {
             let show = visible.contains(&control);
             // SAFETY: shows or hides a child control.
@@ -571,6 +592,31 @@ impl App {
             }
         }
         self.invalidate();
+    }
+
+    /// Puts the affix position buttons side by side in their row's control area,
+    /// each as wide as its circle and text.
+    fn place_radios(&mut self) {
+        self.layout.radios.clear();
+        self.layout.radios_enabled = panel::affix_enabled(&self.settings);
+        let Some(row) = self
+            .rows
+            .iter()
+            .zip(&self.layout.rows)
+            .find_map(|(&row, rect)| (row == Row::AffixPosition).then_some(*rect))
+        else {
+            return;
+        };
+        let frame = self.layout.control(&row);
+        let body = self.fonts.body.0;
+        let mut left = frame.left;
+        for (text, _) in panel::affix_positions(&self.strings) {
+            // SAFETY: the DC and font are valid during the call.
+            let text_width = with_dc(self.hwnd, |hdc| unsafe { paint::text_width(hdc, body, text) });
+            let right = left + self.px(paint::RADIO_SIZE + paint::RADIO_TEXT_GAP) + text_width;
+            self.layout.radios.push(RECT { left, right, ..frame });
+            left = right + self.px(RADIO_GAP);
+        }
     }
 
     fn invalidate(&self) {
@@ -614,10 +660,22 @@ impl App {
                 let edit = match row {
                     Row::CustomRatioText => Some(&self.ratio),
                     Row::OutputDirName => Some(&self.folder),
-                    Row::Choice(_) => None,
+                    Row::AffixText => Some(&self.affix),
+                    Row::Choice(_) | Row::AffixPosition => None,
                 };
+                let radios = (row == Row::AffixPosition).then(|| {
+                    let positions = panel::affix_positions(strings);
+                    Radios {
+                        texts: positions.iter().map(|(text, _)| (*text).to_owned()).collect(),
+                        selected: positions
+                            .iter()
+                            .position(|&(_, position)| position == self.settings.affix_position()),
+                        enabled: panel::affix_enabled(&self.settings),
+                    }
+                });
                 PanelRow {
                     label: panel::label(row, &self.settings, strings).to_owned(),
+                    radios,
                     edit: edit.map(|edit| EditFrame {
                         // SAFETY: reads the keyboard focus of this thread.
                         focused: unsafe { GetFocus() } == edit.hwnd,
@@ -695,6 +753,10 @@ impl App {
                 Err(error) => batch.errors.push(error),
             }
         }
+        // Folders are converted into a separate folder, so only files can be
+        // overwritten.
+        batch.overwrite_warning =
+            self.settings.warns_overwrite() && batch.jobs.iter().any(|job| job.output_folder.is_none());
         batch
     }
 
@@ -776,7 +838,9 @@ fn handle_key(main: HWND, msg: &MSG) -> bool {
     }
     // SAFETY: as above.
     let id = unsafe { GetDlgCtrlID(msg.hwnd) };
-    if key == usize::from(VK_RETURN.0) && matches!(u16::try_from(id), Ok(ID_RATIO_EDIT | ID_FOLDER_EDIT)) {
+    if key == usize::from(VK_RETURN.0)
+        && matches!(u16::try_from(id), Ok(ID_RATIO_EDIT | ID_FOLDER_EDIT | ID_AFFIX_EDIT))
+    {
         // SAFETY: moves the focus to our own window, which commits the text box.
         let _ = unsafe { SetFocus(Some(main)) };
         return true;
@@ -872,7 +936,8 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         // Only for the main window itself (wParam), not for its controls.
         WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT && wparam.0 == hwnd.0 as usize => {
-            let hand = with_app(|app| matches!(app.hot, Hit::Drop | Hit::Bar | Hit::Tab(_))).unwrap_or(false);
+            let hand =
+                with_app(|app| matches!(app.hot, Hit::Drop | Hit::Bar | Hit::Tab(_) | Hit::Radio(_))).unwrap_or(false);
             // SAFETY: loads and sets a system cursor.
             unsafe {
                 let cursor = LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }).unwrap_or(HCURSOR::default());
@@ -1025,6 +1090,17 @@ fn click(hwnd: HWND, hit: Hit) {
                 }
             });
         }
+        Hit::Radio(index) => {
+            with_app(|app| {
+                let position = panel::affix_positions(&app.strings)
+                    .get(index)
+                    .map(|&(_, position)| position);
+                if let Some(position) = position.filter(|_| panel::affix_enabled(&app.settings)) {
+                    app.settings.set_affix_position(position);
+                    app.invalidate();
+                }
+            });
+        }
         Hit::None | Hit::Caption | Hit::Icon => {}
     }
 }
@@ -1089,7 +1165,7 @@ fn on_command(hwnd: HWND, id: u16, notification: u32, control: HWND) {
         }
         return;
     }
-    if id != ID_RATIO_EDIT && id != ID_FOLDER_EDIT {
+    if !matches!(id, ID_RATIO_EDIT | ID_FOLDER_EDIT | ID_AFFIX_EDIT) {
         return;
     }
     match notification {
@@ -1098,6 +1174,8 @@ fn on_command(hwnd: HWND, id: u16, notification: u32, control: HWND) {
                 let text = window_text(control);
                 if id == ID_FOLDER_EDIT {
                     app.folder.invalid = !app.settings.set_output_dir_name(&text);
+                } else if id == ID_AFFIX_EDIT {
+                    app.affix.invalid = !app.settings.set_affix_text(&text);
                 } else {
                     let valid = panel::valid_custom_ratio(&text);
                     if valid {
@@ -1177,6 +1255,8 @@ struct Batch {
     too_long: Vec<TooLongPath>,
     errors: Vec<InputError>,
     confirm: bool,
+    /// Files would be written under their input's name next to it.
+    overwrite_warning: bool,
     strings: Strings,
 }
 
@@ -1210,6 +1290,11 @@ fn execute(hwnd: HWND, paths: Vec<OsString>) {
         );
     }
     if batch.jobs.is_empty() {
+        return;
+    }
+    // Shown even when confirmations are off: it is about losing files.
+    if batch.overwrite_warning && !message::confirm(hwnd, &strings.overwrite_message, &strings.overwrite_title, &labels)
+    {
         return;
     }
     if batch.confirm && !message::confirm(hwnd, &strings.confirm_message, &strings.confirm_title, &labels) {

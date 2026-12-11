@@ -8,8 +8,8 @@ use crate::converter::ConverterKind;
 use crate::encode::PngCompression;
 use crate::locale::{Language, Strings};
 use crate::settings::{
-    CUGAN_SCALE_RATIOS, Confirm, Export, Gpu, Noise, OUTPUT_EXTENSIONS, Probe, Scale, Settings, Tta,
-    VULKAN_SCALE_RATIOS,
+    AffixPosition, CUGAN_SCALE_RATIOS, Confirm, Export, Gpu, NameMode, Noise, OUTPUT_EXTENSIONS, Probe, Scale,
+    Settings, Tta, VULKAN_SCALE_RATIOS,
 };
 
 /// JPG and lossy WebP qualities offered in the list (the saved value is added when
@@ -60,6 +60,8 @@ pub enum Field {
     /// JPG quality, WebP quality or PNG compression, after the format.
     Quality,
     Export,
+    /// How output files are named.
+    NameMode,
     Confirm,
     Language,
     Debug,
@@ -72,6 +74,10 @@ pub enum Row {
     /// Free custom ratio of waifu2x-converter-cpp / waifu2x-caffe.
     CustomRatioText,
     OutputDirName,
+    /// Text added to output names.
+    AffixText,
+    /// Before or after the input name (two radio buttons).
+    AffixPosition,
 }
 
 /// Rows of `tab` for the current settings.
@@ -94,7 +100,13 @@ pub fn rows(tab: Tab, settings: &Settings) -> Vec<Row> {
             if quality_kind(settings.output_ext()).is_some() {
                 rows.push(Row::Choice(Quality));
             }
-            rows.extend([Row::Choice(Export), Row::OutputDirName]);
+            rows.extend([
+                Row::Choice(Export),
+                Row::OutputDirName,
+                Row::Choice(NameMode),
+                Row::AffixText,
+                Row::AffixPosition,
+            ]);
             rows
         }
         Tab::General => vec![Row::Choice(Confirm), Row::Choice(Language), Row::Choice(Debug)],
@@ -118,6 +130,9 @@ pub fn label<'a>(row: Row, settings: &Settings, strings: &'a Strings) -> &'a str
         },
         Row::Choice(Field::Export) => &strings.export,
         Row::OutputDirName => &strings.output_folder,
+        Row::Choice(Field::NameMode) => &strings.name_mode,
+        Row::AffixText => &strings.affix_text,
+        Row::AffixPosition => &strings.affix_position,
         Row::Choice(Field::Confirm) => &strings.confirm,
         Row::Choice(Field::Language) => &strings.language,
         Row::Choice(Field::Debug) => &strings.debug,
@@ -275,6 +290,14 @@ pub fn choices(
             ],
             menu.export_checked as i32,
         ),
+        Field::NameMode => Choices::new(
+            vec![
+                (strings.name_default.clone(), NameMode::Default as i32),
+                (strings.name_md5.clone(), NameMode::Md5 as i32),
+                (strings.name_affix.clone(), NameMode::Affix as i32),
+            ],
+            settings.name_mode() as i32,
+        ),
         Field::Confirm => on_off(menu.confirm_checked == Confirm::Show),
         Field::Language => {
             let items = (0..Language::COUNT)
@@ -343,6 +366,11 @@ pub fn apply(field: Field, value: i32, settings: &mut Settings, probe: &impl Pro
                 settings.set_export(export);
             }
         }
+        Field::NameMode => {
+            if let Some(mode) = NameMode::from_index(value) {
+                settings.set_name_mode(mode);
+            }
+        }
         Field::Confirm => settings.set_confirm(if value != 0 { Confirm::Show } else { Confirm::Skip }),
         Field::Language => {
             if let Some(language) = usize::try_from(value).ok().and_then(Language::from_index) {
@@ -352,6 +380,19 @@ pub fn apply(field: Field, value: i32, settings: &mut Settings, probe: &impl Pro
         Field::Debug => settings.set_debug(value != 0),
     }
     *settings != before
+}
+
+/// Whether the affix text box and position buttons can be used.
+pub fn affix_enabled(settings: &Settings) -> bool {
+    settings.name_mode() == NameMode::Affix
+}
+
+/// The position buttons' texts and values, left to right.
+pub fn affix_positions(strings: &Strings) -> [(&str, AffixPosition); 2] {
+    [
+        (&strings.affix_prefix, AffixPosition::Prefix),
+        (&strings.affix_suffix, AffixPosition::Suffix),
+    ]
 }
 
 /// Whether the custom ratio is typed in, i.e. the converter has no fixed list.
@@ -610,6 +651,41 @@ mod tests {
         assert_eq!(settings.scale_ratio(), "16.0");
         let ratio = choices(Field::CustomRatio, &settings, &english(), |_| true);
         assert_eq!(ratio.selected_index(), Some(2));
+    }
+
+    #[test]
+    fn output_tab_offers_naming() {
+        let strings = english();
+        let mut settings = settings_for(ConverterKind::Vulkan);
+        let output = rows(Tab::Output, &settings);
+        assert_eq!(
+            output[output.len() - 3..],
+            [Row::Choice(Field::NameMode), Row::AffixText, Row::AffixPosition]
+        );
+        let mode = choices(Field::NameMode, &settings, &strings, |_| true);
+        assert_eq!(texts(&mode), ["Default", "MD5 hash", "Add text"]);
+        assert_eq!(mode.selected_index(), Some(0));
+        assert!(!affix_enabled(&settings));
+
+        assert!(apply(
+            Field::NameMode,
+            NameMode::Affix as i32,
+            &mut settings,
+            &AllConverters
+        ));
+        assert!(affix_enabled(&settings));
+        assert!(!apply(Field::NameMode, 9, &mut settings, &AllConverters));
+        assert!(apply(
+            Field::NameMode,
+            NameMode::Md5 as i32,
+            &mut settings,
+            &AllConverters
+        ));
+        assert!(!affix_enabled(&settings));
+        assert_eq!(
+            affix_positions(&strings).map(|(text, _)| text),
+            ["Before name", "After name"]
+        );
     }
 
     #[test]
