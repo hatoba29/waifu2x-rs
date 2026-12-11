@@ -588,12 +588,20 @@ fn show_credit(hwnd: HWND) {
     let korean = with_app(|app| app.settings.language().index() == 0).unwrap_or(false);
     let (text, title) = if korean {
         (
-            "제작자: 유키\n\nEmail: (yukihoaa@gmail.com)\nGitHub: https://github.com/YukihoAA\n",
+            concat!(
+                "원제작자: 유키\n\nEmail: (yukihoaa@gmail.com)\nGitHub: https://github.com/YukihoAA\n",
+                "\n",
+                "제작자: hatoba29\n\nEmail: (hatoba29@naver.com)\nGitHub: https://github.com/hatoba29\n",
+            ),
             "정보",
         )
     } else {
         (
-            "Creator: Yuki\n\nEmail: (yukihoaa@gmail.com)\nGitHub: https://github.com/YukihoAA\n",
+            concat!(
+                "Original Creator: Yuki\n\nEmail: (yukihoaa@gmail.com)\nGitHub: https://github.com/YukihoAA\n",
+                "\n",
+                "Creator: hatoba29\n\nEmail: (hatoba29@naver.com)\nGitHub: https://github.com/hatoba29\n",
+            ),
             "Credit",
         )
     };

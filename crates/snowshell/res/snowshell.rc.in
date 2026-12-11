@@ -131,13 +131,13 @@ BEGIN
     BEGIN
         BLOCK "041204b0"
         BEGIN
-            VALUE "CompanyName", "Yuki"
-            VALUE "FileDescription", "Multilingual Waifu2x GUI Image Upscaler - by Yuki"
+            VALUE "CompanyName", "hatoba29"
+            VALUE "FileDescription", "Multilingual Waifu2x GUI Image Upscaler written in Rust"
             VALUE "FileVersion", "@VERSION_DOT@"
-            VALUE "LegalCopyright", "Yuki (yukihoaa@gmail.com)"
+            VALUE "LegalCopyright", "hatoba29 (hatoba29@nav34.com)"
             VALUE "ProductName", "Snowshell"
             VALUE "ProductVersion", "@VERSION_DOT@"
-            VALUE "OriginalFilename", "waifu2x_snowshell.exe"
+            VALUE "OriginalFilename", "waifu2x-rs.exe"
         END
     END
     BLOCK "VarFileInfo"
