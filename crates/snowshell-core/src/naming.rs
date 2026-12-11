@@ -31,6 +31,22 @@ pub fn with_source_extension(path: &str) -> String {
     format!("{}_{identifier}", without_extension(path))
 }
 
+/// `C:\a\b.png` with `c` -> `C:\a\c.png`: replaces the file name, keeping the
+/// folder and the extension.
+pub fn with_stem(path: &str, stem: &str) -> String {
+    let start = path.rfind(SEPARATORS).map_or(0, |separator| separator + 1);
+    let end = extension_dot(path).unwrap_or(path.len());
+    format!("{}{stem}{}", &path[..start], &path[end..])
+}
+
+/// Lowercase hexadecimal MD5 digest of everything `reader` yields.
+pub fn md5_hex(mut reader: impl std::io::Read) -> std::io::Result<String> {
+    use md5::{Digest, Md5};
+    let mut hasher = Md5::new();
+    std::io::copy(&mut reader, &mut hasher)?;
+    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// Folder part of a path (everything before the last separator).
 pub fn parent(path: &str) -> Option<&str> {
     path.rfind(SEPARATORS).map(|separator| &path[..separator])
@@ -113,6 +129,22 @@ mod tests {
         assert_eq!(parent("b.png"), None);
         assert_eq!(file_name(r"C:\a\b.png"), "b.png");
         assert_eq!(file_name("b.png"), "b.png");
+    }
+
+    #[test]
+    fn replaces_stem() {
+        assert_eq!(with_stem(r"C:\o\cat.png", "abc"), r"C:\o\abc.png");
+        assert_eq!(with_stem(r"C:\o.d\cat", "abc"), r"C:\o.d\abc");
+        assert_eq!(with_stem("cat.tar.gz", "abc"), "abc.gz");
+    }
+
+    #[test]
+    fn hashes_md5() {
+        assert_eq!(md5_hex(&b""[..]).unwrap(), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(
+            md5_hex(&b"The quick brown fox jumps over the lazy dog"[..]).unwrap(),
+            "9e107d9d372bb6826bd81d3542a419d6"
+        );
     }
 
     #[test]

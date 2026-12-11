@@ -14,7 +14,7 @@ use snowshell::ini_store::IniFile;
 use snowshell::input;
 use snowshell::probe::ReportContext;
 use snowshell::worker::{Job, Worker, WorkerConfig, WorkerEvent};
-use snowshell_core::converter::{Backend, ConverterKind, JobOption, build_invocation};
+use snowshell_core::converter::{Backend, ConverterKind, JobOption, OutputNaming, build_invocation};
 use snowshell_core::encode::{EncodeError, Encoding};
 use snowshell_core::failure::{ErrorNotice, Stage};
 use snowshell_core::locale::Language;
@@ -366,6 +366,70 @@ fn replaces_existing_output_otherwise() {
 }
 
 #[test]
+fn names_the_output_after_its_md5() {
+    let dir = TestDir::new("md5");
+    let input = dir.file("a.png");
+    fs::write(&input, IMAGE).unwrap();
+    let option = JobOption {
+        output_folder: Some(dir.file("out")),
+        preserve_existing_output: true,
+        naming: OutputNaming::Md5,
+        ..job_option(&input)
+    };
+    let job = job(&dir.fake_converter(), "", option);
+
+    // Converting twice leaves one file: equal names mean equal contents.
+    assert!(run_one(&dir, job.clone()).is_none());
+    assert!(run_one(&dir, job).is_none());
+    let digest = naming::md5_hex(IMAGE).unwrap();
+    let outputs: Vec<_> = fs::read_dir(dir.file("out"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(outputs, [format!("{digest}.png")]);
+    assert_eq!(fs::read(dir.file(&format!("out\\{digest}.png"))).unwrap(), IMAGE);
+    assert_eq!(dir.leftover_temp_files(), Vec::<String>::new());
+}
+
+#[test]
+fn adds_text_to_the_input_name() {
+    let dir = TestDir::new("affix");
+    let input = dir.file("a.png");
+    fs::write(&input, IMAGE).unwrap();
+    let option = JobOption {
+        naming: OutputNaming::Affix {
+            prefix: "pre_".to_owned(),
+            suffix: " post".to_owned(),
+        },
+        ..job_option(&input)
+    };
+    let job = job(&dir.fake_converter(), "", option);
+    assert_eq!(expected_output(&job), dir.file("pre_a post.png"));
+    assert!(run_one(&dir, job).is_none());
+    assert_eq!(fs::read(dir.file("pre_a post.png")).unwrap(), IMAGE);
+}
+
+#[test]
+fn empty_affix_next_to_the_input_publishes_over_it() {
+    let dir = TestDir::new("affix-empty");
+    let input = dir.file("a.png");
+    fs::write(&input, b"original").unwrap();
+    let option = JobOption {
+        naming: OutputNaming::Affix {
+            prefix: String::new(),
+            suffix: String::new(),
+        },
+        ..job_option(&input)
+    };
+    let job = job(&dir.fake_converter(), "", option);
+    assert_eq!(expected_output(&job), input);
+    // The converter reads the input before the output replaces it.
+    assert!(run_one(&dir, job).is_none());
+    assert_eq!(fs::read(&input).unwrap(), b"original");
+    assert_eq!(dir.leftover_temp_files(), Vec::<String>::new());
+}
+
+#[test]
 fn cancel_stops_the_backend_and_drops_the_queue() {
     let dir = TestDir::new("cancel");
     let input = dir.file("a.png");
@@ -498,8 +562,14 @@ fn ini_round_trip() {
 
     let mut settings = Settings::new("C:\\snowshell");
     settings.set_output_ext("webp");
+    assert!(settings.set_affix_text(" up "));
     ini.write_all(&settings.to_config()).unwrap();
+    // Saved in quotes so the profile API keeps the spaces (and drops the quotes).
+    assert_eq!(ini.get("Snowshell", "NameAffixText").as_deref(), Some(" up "));
     for (section, key, value) in settings.to_config() {
+        if key == "NameAffixText" {
+            continue;
+        }
         assert_eq!(
             ini.get(section, key).as_deref(),
             Some(value.as_str()),

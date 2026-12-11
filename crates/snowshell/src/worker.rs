@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::{fs, io};
 
-use snowshell_core::converter::{Backend, ConverterKind, JobOption, build_invocation};
+use snowshell_core::converter::{Backend, ConverterKind, JobOption, OutputNaming, build_invocation};
 use snowshell_core::encode::{self, EncodeError, Encoding};
 use snowshell_core::failure::{ConversionFailure, ErrorNotice, Stage};
 use snowshell_core::naming;
@@ -312,13 +312,23 @@ fn convert(job: &Job, shared: &Shared, config: &WorkerConfig) -> Result<(), Box<
             }
         },
     };
+    // An MD5 name is known only now. Equal names mean equal contents, so an
+    // existing file of that name is replaced rather than kept beside a copy.
+    let (output, preserve_existing) = match job.option.naming {
+        OutputNaming::Md5 => match fs::File::open(temp.path()).and_then(naming::md5_hex) {
+            Ok(digest) => (naming::with_stem(&invocation.output, &digest), false),
+            Err(error) => return fail(failure, Stage::ReadOutput, Some(os_error(&error))),
+        },
+        _ => (invocation.output.clone(), job.option.preserve_existing_output),
+    };
+    failure.output.clone_from(&output);
     // Publish under the lock so a cancel cannot slip in between check and move.
     let state = shared.lock();
     if state.cancel_requested || state.stopping {
         drop(state);
         return fail(failure, Stage::Cancelled, None);
     }
-    let published = temp.publish(&invocation.output, job.option.preserve_existing_output);
+    let published = temp.publish(&output, preserve_existing);
     drop(state);
     match published {
         Ok(_) => Ok(()),

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use snowshell_core::converter::JobOption;
 use snowshell_core::naming;
-use snowshell_core::settings::{Export, Settings};
+use snowshell_core::settings::{Export, NameMode, Settings};
 
 use crate::win::os_error;
 
@@ -18,6 +18,8 @@ use crate::win::os_error;
 pub const MAX_INPUT_PATH: usize = 220;
 /// With an output folder, the output path is the input folder plus the folder name.
 const MAX_PATH_WITH_OUTPUT_FOLDER: usize = 255;
+/// Length of an MD5 output name (hexadecimal digest).
+const MD5_NAME_LENGTH: usize = 32;
 const ERROR_NO_UNICODE_TRANSLATION: u32 = 1113;
 
 /// A path skipped because converters could not handle its length.
@@ -56,9 +58,18 @@ pub fn collect(input: &str, settings: &Settings, cuda: bool) -> Result<Collected
     let metadata = fs::metadata(&path).map_err(|e| error(&path, os_error(&e)))?;
 
     let mut collected = Collected::default();
+    // Text added to output names, or an MD5 name longer than the input's, makes
+    // the output path longer than the input path.
+    let name_length = match settings.name_mode() {
+        NameMode::Default => 0,
+        NameMode::Md5 => MD5_NAME_LENGTH,
+        NameMode::Affix => utf16_len(settings.affix_text()),
+    };
+    let name_limit = MAX_PATH_WITH_OUTPUT_FOLDER.saturating_sub(name_length);
+    let child_limit = MAX_INPUT_PATH.min(name_limit);
     let limit = match settings.export() {
-        Export::OutputFolder => MAX_PATH_WITH_OUTPUT_FOLDER.saturating_sub(utf16_len(settings.output_dir_name())),
-        Export::SameFolder => MAX_INPUT_PATH,
+        Export::OutputFolder => name_limit.saturating_sub(utf16_len(settings.output_dir_name())),
+        Export::SameFolder => child_limit,
     };
     if !check_length(&path, limit, &mut collected) {
         return Ok(collected);
@@ -94,7 +105,7 @@ pub fn collect(input: &str, settings: &Settings, cuda: bool) -> Result<Collected
                 continue;
             }
             let child = format!("{folder}\\{name}");
-            if !check_length(&child, MAX_INPUT_PATH, &mut collected) {
+            if !check_length(&child, child_limit, &mut collected) {
                 continue;
             }
             if is_dir {
