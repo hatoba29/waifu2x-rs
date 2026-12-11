@@ -8,7 +8,7 @@
 
 use crate::converter::{Backend, ConverterKind, JobOption};
 use crate::encode::{self, EncodeOptions, PngCompression};
-use crate::locale::{Language, Strings};
+use crate::locale::Language;
 use crate::naming;
 
 /// Ratios offered by the Vulkan custom-scale dialog.
@@ -238,7 +238,10 @@ impl Settings {
         settings.custom_scale_ratio = text("ScaleRatio")
             .filter(|ratio| !ratio.is_empty())
             .unwrap_or_else(|| DEFAULT_SCALE_RATIO.to_owned());
-        settings.output_dir_name = text("OutputDirName").unwrap_or_else(|| DEFAULT_OUTPUT_DIR_NAME.to_owned());
+        settings.output_dir_name = text("OutputDirName")
+            .map(|name| name.trim().to_owned())
+            .filter(|name| valid_output_dir_name(name))
+            .unwrap_or_else(|| DEFAULT_OUTPUT_DIR_NAME.to_owned());
 
         for (kind, backend) in ConverterKind::ALL.iter().zip(&mut settings.backends) {
             let key = kind.config_key();
@@ -421,6 +424,17 @@ impl Settings {
         self.output_ext = ext.to_owned();
     }
 
+    /// Sets the output folder name. Returns `false` (and changes nothing) for a name
+    /// Windows cannot use as one folder (see [`valid_output_dir_name`]).
+    pub fn set_output_dir_name(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if !valid_output_dir_name(name) {
+            return false;
+        }
+        self.output_dir_name = name.to_owned();
+        true
+    }
+
     /// Qualities are clamped to 1..=100.
     pub fn set_encode_options(&mut self, options: EncodeOptions) {
         self.encode = EncodeOptions {
@@ -546,56 +560,6 @@ impl Settings {
             converter_checked: self.converter,
         }
     }
-
-    /// The five `title: value` rows drawn on the main window. Real-ESRGAN has no
-    /// noise setting, so its first row is empty.
-    pub fn display_rows(&self, strings: &Strings) -> [(String, String); 5] {
-        let noise = match self.converter {
-            Some(ConverterKind::Esrgan) => (String::new(), String::new()),
-            _ => {
-                let value = match self.noise {
-                    Noise::None => &strings.text_noise_none,
-                    Noise::Low => &strings.text_noise_low,
-                    Noise::Mid => &strings.text_noise_mid,
-                    Noise::High => &strings.text_noise_high,
-                    Noise::VeryHigh => &strings.text_noise_very_high,
-                };
-                (strings.text_noise.clone(), value.clone())
-            }
-        };
-        let export = match self.export {
-            Export::SameFolder => &strings.text_export_same,
-            Export::OutputFolder => &strings.text_export_new,
-        };
-        let confirm = match self.confirm {
-            Confirm::Show => &strings.text_confirm_show,
-            Confirm::Skip => &strings.text_confirm_skip,
-        };
-        [
-            noise,
-            (strings.text_scale.clone(), format!("x{}", self.scale_ratio())),
-            (strings.text_gpu.clone(), self.processor_text().to_owned()),
-            (strings.text_export.clone(), export.clone()),
-            (strings.text_confirm.clone(), confirm.clone()),
-        ]
-    }
-
-    /// Value of the "converter" row (not translated).
-    fn processor_text(&self) -> &'static str {
-        let tta = self.tta == Tta::Enabled;
-        match (self.converter, self.gpu) {
-            (Some(ConverterKind::Vulkan), _) if tta => "VULKAN (TTA)",
-            (Some(ConverterKind::Vulkan), _) => "VULKAN",
-            (Some(ConverterKind::Cugan), _) if tta => "CUGAN (TTA)",
-            (Some(ConverterKind::Cugan), _) => "CUGAN",
-            (Some(ConverterKind::Esrgan), _) if tta || self.force_tta() => "ESRGAN (TTA)",
-            (Some(ConverterKind::Esrgan), _) => "ESRGAN",
-            (_, Gpu::Cpu) if tta => "CPU (TTA)",
-            (_, Gpu::Cpu) => "CPU",
-            (_, Gpu::Gpu) if tta => "GPU (TTA)",
-            (_, Gpu::Gpu) => "GPU",
-        }
-    }
 }
 
 /// Enabled/checked state of the menus, derived from [`Settings`].
@@ -617,6 +581,32 @@ pub struct MenuState {
     pub debug_checked: bool,
     pub language_checked: Language,
     pub converter_checked: Option<ConverterKind>,
+}
+
+/// Longest output folder name (a path component on NTFS).
+const MAX_DIR_NAME_LENGTH: usize = 255;
+
+/// Whether `name` can be the name of one folder next to the input: not empty, no
+/// path separators or other characters Windows forbids, no trailing dot or space,
+/// not `.`/`..` and not a reserved device name such as `CON` or `COM1`.
+pub fn valid_output_dir_name(name: &str) -> bool {
+    const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    if name.is_empty() || name.encode_utf16().count() > MAX_DIR_NAME_LENGTH || name.ends_with(['.', ' ']) {
+        return false;
+    }
+    if name.chars().any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c)) {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|rest| {
+            matches!(
+                rest,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    };
+    !(RESERVED.contains(&stem.as_str()) || numbered("COM") || numbered("LPT"))
 }
 
 /// Integer value of a config.ini entry: optional sign and leading digits after
@@ -927,7 +917,6 @@ mod tests {
         assert!(!menu.tta_enabled);
         assert_eq!(menu.tta_checked, Tta::Enabled);
         assert!(settings.job_for_input(r"C:\a\b.png", true).tta);
-        assert_eq!(settings.display_rows(&Strings::default())[2].1, "ESRGAN (TTA)");
     }
 
     #[test]
@@ -976,23 +965,6 @@ mod tests {
     }
 
     #[test]
-    fn display_rows() {
-        let strings = Language::ENGLISH.strings();
-        let mut settings = load(Config::default().snowshell("ConverterNum", "0"), &all_converters());
-        settings.set_custom_scale("1.25");
-        let rows = settings.display_rows(&strings);
-        assert_eq!(rows[0], ("Anti Noise".to_owned(), "Medium".to_owned()));
-        assert_eq!(rows[1].1, "x1.25");
-        assert_eq!(rows[2].1, "GPU");
-        settings.set_gpu(Gpu::Cpu);
-        settings.set_tta(Tta::Enabled);
-        assert_eq!(settings.display_rows(&strings)[2].1, "CPU (TTA)");
-
-        let esrgan = load(Config::default().snowshell("ConverterNum", "4"), &all_converters());
-        assert_eq!(esrgan.display_rows(&strings)[0], (String::new(), String::new()));
-    }
-
-    #[test]
     fn rejects_empty_custom_scale() {
         let mut settings = Settings::new(EXE_DIR);
         assert!(!settings.set_custom_scale("  "));
@@ -1007,5 +979,34 @@ mod tests {
         assert_eq!(parse_profile_int("abc"), None);
         assert_eq!(parse_profile_int(""), None);
         assert_eq!(parse_profile_int("99999999999"), None);
+    }
+
+    #[test]
+    fn validates_output_dir_names() {
+        for good in ["output", "upscaled 2x", "결과", "a.b", "CONSOLE", "COM0", "LPT10"] {
+            assert!(valid_output_dir_name(good), "{good}");
+        }
+        for bad in [
+            "", "a/b", "a\\b", "x:", "what?", "dot.", "space ", "..", ".", "con", "Nul.txt", "com1", "LPT9",
+        ] {
+            assert!(!valid_output_dir_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn sets_output_dir_name() {
+        let mut settings = Settings::new(EXE_DIR);
+        assert!(settings.set_output_dir_name("  done  "));
+        assert_eq!(settings.output_dir_name(), "done");
+        assert!(!settings.set_output_dir_name("a/b"));
+        assert_eq!(settings.output_dir_name(), "done");
+
+        let loaded = load(
+            Config::default().snowshell("OutputDirName", "bad|name"),
+            &all_converters(),
+        );
+        assert_eq!(loaded.output_dir_name(), "output");
+        let loaded = load(Config::default().snowshell("OutputDirName", "big"), &all_converters());
+        assert_eq!(loaded.output_dir_name(), "big");
     }
 }

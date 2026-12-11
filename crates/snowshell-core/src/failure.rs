@@ -274,7 +274,7 @@ impl ErrorNotice {
             write!(text, "\n{}: {model}", strings.convert_error_model).unwrap();
         }
         if !failure.scale.is_empty() {
-            write!(text, "\n{}: x{}", strings.text_scale, failure.scale).unwrap();
+            write!(text, "\n{}: x{}", strings.scale, failure.scale).unwrap();
         }
         write!(
             text,
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(
             notice(failure, Ok(())).message(&strings, &describe_error),
             "3 file(s) could not be converted.\n\nFirst failed file: C:\\a.png\nModel: realesr-animevideov3\n\
-             Zoom Scale: x2.0\nReason: vkQueueSubmit failed -4\n\nDetails saved to:\nC:\\S\\error.log"
+             Scale: x2.0\nReason: vkQueueSubmit failed -4\n\nDetails saved to:\nC:\\S\\error.log"
         );
     }
 

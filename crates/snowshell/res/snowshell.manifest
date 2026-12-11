@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <!--
   Embedded by build.rs (embed-manifest), for both MSVC and GNU targets.
-  - Common Controls v6: themed progress bar / combo boxes, as in the C++ build.
+  - Common Controls v6: window subclassing and themed controls.
   - Per-monitor DPI awareness (v2, with the per-monitor v1 fallback): the window
     scales its own layout and fonts, so text stays sharp instead of being stretched
-    by Windows. Dialog templates are scaled by Windows under v2.
+    by Windows.
   - No activeCodePage element: config.ini files written by older versions may be
     ANSI in the system code page, which GetPrivateProfileStringW decodes with it.
 -->
