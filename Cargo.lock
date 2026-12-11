@@ -264,6 +264,7 @@ dependencies = [
  "png",
  "snowshell-core",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

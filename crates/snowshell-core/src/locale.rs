@@ -18,7 +18,7 @@ macro_rules! language {
     };
 }
 
-/// Indexed by the config.ini `Lang` value and the Language menu position.
+/// Indexed by the config.ini `Lang` value and the language list position.
 ///
 /// Versions before 3.1 also had German (4), Swedish (5, 8), Portuguese (6),
 /// Ukrainian (7) and Russian (9); those values now select English.
@@ -48,7 +48,7 @@ impl Language {
             .map_or(ENGLISH, Self)
     }
 
-    /// Menu position of the language menu item.
+    /// Position in the language list.
     pub fn from_index(index: usize) -> Option<Self> {
         u8::try_from(index)
             .ok()
@@ -70,6 +70,11 @@ impl Language {
 
     pub fn index(self) -> usize {
         usize::from(self.0)
+    }
+
+    /// The language's name in itself, for the language list.
+    pub fn native_name(self) -> &'static str {
+        ["한국어", "English", "日本語", "中文"][self.index()]
     }
 
     pub fn file_name(self) -> &'static str {
@@ -111,22 +116,16 @@ macro_rules! strings {
         /// All translatable UI strings.
         #[derive(Debug, Clone, Default, PartialEq, Eq)]
         pub struct Strings {
-            /// Left offset of the value column, in units of 12.5 px (`INT_TEXT_TAB`).
-            pub text_tab: i32,
             $(pub $field: String,)*
         }
 
         impl Strings {
             /// Every key a language file may contain.
-            pub const KEYS: &[&str] = &["INT_TEXT_TAB", $($key,)*];
+            pub const KEYS: &[&str] = &[$($key,)*];
 
-            /// Stores a value; unknown keys and non-numeric `INT_TEXT_TAB` are ignored.
+            /// Stores a value; unknown keys are ignored.
             fn set(&mut self, key: &str, value: String) -> bool {
                 match key {
-                    "INT_TEXT_TAB" => match value.parse() {
-                        Ok(tab) => self.text_tab = tab,
-                        Err(_) => return false,
-                    },
                     $($key => self.$field = value,)*
                     _ => return false,
                 }
@@ -137,44 +136,49 @@ macro_rules! strings {
 }
 
 strings! {
-    menu_file = "STRING_MENU_FILE",
-    menu_noise = "STRING_MENU_NOISE",
-    menu_scale = "STRING_MENU_SCALE",
-    menu_export = "STRING_MENU_EXPORT",
-    menu_confirm = "STRING_MENU_CONFIRM",
-    menu_file_image_select = "STRING_MENU_FILE_IMAGE_SEL",
-    menu_file_credit = "STRING_MENU_FILE_CREDIT",
-    menu_file_quit = "STRING_MENU_FILE_QUIT",
-    menu_noise_none = "STRING_MENU_NOISE_NONE",
-    menu_noise_low = "STRING_MENU_NOISE_LOW",
-    menu_noise_mid = "STRING_MENU_NOISE_MID",
-    menu_noise_high = "STRING_MENU_NOISE_HIGH",
-    menu_noise_very_high = "STRING_MENU_NOISE_VERY_HIGH",
-    menu_scale_custom = "STRING_MENU_SCALE_CUSTOM",
-    menu_gpu_cpu = "STRING_MENU_GPU_CPU",
-    menu_gpu_gpu = "STRING_MENU_GPU_GPU",
-    menu_tta_disabled = "STRING_MENU_TTA_DISABLED",
-    menu_tta_enabled = "STRING_MENU_TTA_ENABLED",
-    menu_export_same = "STRING_MENU_EXPORT_SAME",
-    menu_export_new = "STRING_MENU_EXPORT_NEW",
-    menu_confirm_show = "STRING_MENU_CONFIRM_SHOW",
-    menu_confirm_skip = "STRING_MENU_CONFIRM_SKIP",
-    menu_confirm_debug = "STRING_MENU_CONFIRM_DEBUG",
-    text_drop_hint = "STRING_TEXT_DROP_HINT",
-    text_noise = "STRING_TEXT_NOISE",
-    text_noise_none = "STRING_TEXT_NOISE_NONE",
-    text_noise_low = "STRING_TEXT_NOISE_LOW",
-    text_noise_mid = "STRING_TEXT_NOISE_MID",
-    text_noise_high = "STRING_TEXT_NOISE_HIGH",
-    text_noise_very_high = "STRING_TEXT_NOISE_VERY_HIGH",
-    text_scale = "STRING_TEXT_SCALE",
-    text_gpu = "STRING_TEXT_GPU",
-    text_export = "STRING_TEXT_EXPORT",
-    text_export_same = "STRING_TEXT_EXPORT_SAME",
-    text_export_new = "STRING_TEXT_EXPORT_NEW",
-    text_confirm = "STRING_TEXT_CONFIRM",
-    text_confirm_show = "STRING_TEXT_CONFIRM_SHOW",
-    text_confirm_skip = "STRING_TEXT_CONFIRM_SKIP",
+    about = "STRING_UI_ABOUT",
+    quit = "STRING_UI_QUIT",
+    drop_title = "STRING_UI_DROP_TITLE",
+    drop_folders = "STRING_UI_DROP_FOLDERS",
+    drop_release = "STRING_UI_DROP_RELEASE",
+    choose_file = "STRING_UI_CHOOSE_FILE",
+    converting = "STRING_UI_CONVERTING",
+    cancel_hint = "STRING_UI_CANCEL_HINT",
+    settings = "STRING_UI_SETTINGS",
+    tab_convert = "STRING_UI_TAB_CONVERT",
+    tab_output = "STRING_UI_TAB_OUTPUT",
+    tab_general = "STRING_UI_TAB_GENERAL",
+    converter = "STRING_UI_CONVERTER",
+    noise = "STRING_UI_NOISE",
+    scale = "STRING_UI_SCALE",
+    custom_scale = "STRING_UI_CUSTOM_SCALE",
+    device = "STRING_UI_DEVICE",
+    tta = "STRING_UI_TTA",
+    format = "STRING_UI_FORMAT",
+    jpeg_quality = "STRING_UI_JPEG_QUALITY",
+    webp_quality = "STRING_UI_WEBP_QUALITY",
+    png_compression = "STRING_UI_PNG_COMPRESSION",
+    export = "STRING_UI_EXPORT",
+    output_folder = "STRING_UI_OUTPUT_FOLDER",
+    confirm = "STRING_UI_CONFIRM",
+    language = "STRING_UI_LANGUAGE",
+    debug = "STRING_UI_DEBUG",
+    on = "STRING_UI_ON",
+    off = "STRING_UI_OFF",
+    noise_none = "STRING_UI_NOISE_NONE",
+    noise_low = "STRING_UI_NOISE_LOW",
+    noise_mid = "STRING_UI_NOISE_MID",
+    noise_high = "STRING_UI_NOISE_HIGH",
+    noise_max = "STRING_UI_NOISE_MAX",
+    summary_noise = "STRING_UI_SUMMARY_NOISE",
+    scale_custom = "STRING_UI_SCALE_CUSTOM",
+    webp_lossless = "STRING_UI_WEBP_LOSSLESS",
+    png_keep = "STRING_UI_PNG_KEEP",
+    png_fast = "STRING_UI_PNG_FAST",
+    png_balanced = "STRING_UI_PNG_BALANCED",
+    png_high = "STRING_UI_PNG_HIGH",
+    export_same = "STRING_UI_EXPORT_SAME",
+    export_subfolder = "STRING_UI_EXPORT_SUBFOLDER",
     confirm_title = "STRING_TEXT_CONFIRM_TITLE",
     confirm_message = "STRING_TEXT_CONFIRM_MESSAGE",
     confirm_custom_scale_title = "STRING_TEXT_CONFIRM_CUSTOM_SCALE_TITLE",
@@ -233,10 +237,9 @@ mod tests {
         // `Language::strings` does it.
         let mut partial = Strings::default();
         apply(&mut partial, LANGUAGES[ENGLISH.index()].source);
-        apply(&mut partial, "STRING_MENU_FILE=ファイル\nINT_TEXT_TAB=12\n");
-        assert_eq!(partial.menu_file, "ファイル");
+        apply(&mut partial, "STRING_UI_SETTINGS=設定\n");
+        assert_eq!(partial.settings, "設定");
         assert_eq!(partial.convert_error_title, "Conversion error");
-        assert_eq!(partial.text_tab, 12);
     }
 
     #[test]

@@ -1,117 +1,15 @@
 // Snowshell resource script template (UTF-8).
 // build.rs substitutes the @...@ placeholders and compiles the result from OUT_DIR,
 // so every file reference below is an absolute path.
-// Menu/dialog layout, IDs and item order match the former C++ waifu2x_snowshell.rc;
-// menu text is replaced at runtime with the selected language.
 #pragma code_page(65001)
 
 #include <windows.h>
-#include <commctrl.h>
 #include "@RES_DIR@/resource.h"
 
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 
-// Top-level popup order is relied upon by position (File=0 ... Converter=8).
-IDR_MENU1 MENU
-BEGIN
-    POPUP "파일"
-    BEGIN
-        MENUITEM "이미지 선택 및 실행",      ID_MENU_FILE_IMGSEL
-        MENUITEM "정보",                     ID_MENU_FILE_CREDIT
-        MENUITEM SEPARATOR
-        MENUITEM "나가기",                   ID_MENU_FILE_QUIT
-    END
-    POPUP "노이즈 감소"
-    BEGIN
-        MENUITEM "없음",                     ID_MENU_NOISE_NONE
-        MENUITEM "낮음",                     ID_MENU_NOISE_LOW
-        MENUITEM "중간",                     ID_MENU_NOISE_MID
-        MENUITEM "높음",                     ID_MENU_NOISE_HIGH
-        MENUITEM "최대",                     ID_MENU_NOISE_VERY_HIGH
-    END
-    POPUP "비율"
-    BEGIN
-        MENUITEM "x1.0",                     ID_MENU_SCALE_x1_0
-        MENUITEM "x1.5",                     ID_MENU_SCALE_x1_5
-        MENUITEM "x1.6",                     ID_MENU_SCALE_x1_6
-        MENUITEM "x2.0",                     ID_MENU_SCALE_x2_0
-        MENUITEM "x4.0",                     ID_MENU_SCALE_x4_0
-        MENUITEM "사용자 설정",              ID_MENU_SCALE_CUSTOM
-    END
-    POPUP "GPU"
-    BEGIN
-        MENUITEM "CPU",                      ID_MENU_GPU_CPU
-        MENUITEM "GPU",                      ID_MENU_GPU_GPU
-    END
-    POPUP "TTA"
-    BEGIN
-        MENUITEM "비활성화",                 ID_MENU_TTA_DISABLED
-        MENUITEM "활성화",                   ID_MENU_TTA_ENABLED
-    END
-    POPUP "출력"
-    BEGIN
-        MENUITEM "원본 이미지와 같은 폴더",  ID_MENU_EXPORT_SAME
-        MENUITEM "output 폴더",              ID_MENU_EXPORT_NEW
-    END
-    POPUP "확인창"
-    BEGIN
-        MENUITEM "보여주기",                 ID_MENU_CONFIRM_SHOW
-        MENUITEM "보여주지 않기",            ID_MENU_CONFIRM_HIDE
-        MENUITEM SEPARATOR
-        MENUITEM "변환과정 출력",            ID_MENU_CONFIRM_DEBUG
-    END
-    POPUP "Language"
-    BEGIN
-        MENUITEM "한국어",                   ID_MENU_LANG_KO
-        MENUITEM "English",                  ID_MENU_LANG_EN
-        MENUITEM "日本語",                   ID_MENU_LANG_JP
-        MENUITEM "中文",                     ID_MENU_LANG_CN
-    END
-    POPUP "Converter"
-    BEGIN
-        MENUITEM "Waifu2x-converter-cpp",    ID_MENU_CONVERTER_CPP
-        MENUITEM "Waifu2x-Caffe",            ID_MENU_CONVERTER_CAFFE
-        MENUITEM "Waifu2x-ncnn-Vulkan",      ID_MENU_CONVERTER_VULKAN
-        MENUITEM "RealCUGAN-Vulkan",         ID_MENU_CONVERTER_CUGAN
-        MENUITEM "RealESRGAN-Vulkan",        ID_MENU_CONVERTER_ESRGAN
-    END
-END
-
 // Lowest icon ID first so it becomes the application icon.
-IDI_ICON1 ICON "@RES_DIR@/ICON.ico"
-
-// Custom scale ratio (free text).
-IDD_DIALOG1 DIALOGEX 0, 0, 83, 47
-STYLE DS_SYSMODAL | DS_SETFONT | DS_MODALFRAME | DS_SETFOREGROUND | DS_3DLOOK | DS_FIXEDSYS | DS_CENTERMOUSE | WS_POPUP | WS_CAPTION
-CAPTION "SnowShell"
-FONT 8, "MS Shell Dlg", 400, 0, 0x1
-BEGIN
-    DEFPUSHBUTTON   "Save", IDOK, 19, 26, 44, 14
-    EDITTEXT        IDC_EDIT1, 48, 7, 25, 14, ES_AUTOHSCROLL
-    LTEXT           "Scale Ratio", IDC_TEXT1, 7, 10, 36, 8
-END
-
-// Conversion progress (modeless).
-IDD_DIALOG2 DIALOGEX 0, 0, 105, 61
-STYLE DS_SYSMODAL | DS_SETFONT | DS_MODALFRAME | DS_SETFOREGROUND | DS_3DLOOK | DS_FIXEDSYS | WS_POPUP | WS_CAPTION
-CAPTION "Processing..."
-FONT 8, "MS Shell Dlg", 400, 0, 0x1
-BEGIN
-    PUSHBUTTON      "Abort", IDCANCEL, 28, 40, 50, 14, NOT WS_TABSTOP
-    CONTROL         "", IDC_PROGRESS1, "msctls_progress32", PBS_SMOOTH | PBS_SMOOTHREVERSE, 7, 19, 91, 14
-    LTEXT           "In queue: 0", IDC_TEXT1, 7, 7, 91, 8
-END
-
-// Custom scale ratio for Vulkan-based converters (fixed choices).
-IDD_DIALOG3 DIALOGEX 0, 0, 83, 47
-STYLE DS_SYSMODAL | DS_SETFONT | DS_MODALFRAME | DS_SETFOREGROUND | DS_3DLOOK | DS_FIXEDSYS | DS_CENTERMOUSE | WS_POPUP | WS_CAPTION
-CAPTION "SnowShell"
-FONT 8, "MS Shell Dlg", 400, 0, 0x1
-BEGIN
-    DEFPUSHBUTTON   "Save", IDOK, 19, 26, 44, 14
-    LTEXT           "Scale Ratio", IDC_TEXT1, 7, 10, 36, 8
-    COMBOBOX        IDC_COMBO1, 48, 7, 25, 14, CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP
-END
+IDI_ICON1 ICON "@RES_DIR@/app.ico"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION @VERSION_COMMA@
