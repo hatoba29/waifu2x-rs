@@ -100,6 +100,20 @@ impl Backend {
     }
 }
 
+/// How the output file is named.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OutputNaming {
+    /// `cat_png_waifu2x_noise1_scale_x2_0.png` next to the input, or `cat.png` in
+    /// an output folder.
+    #[default]
+    Default,
+    /// The MD5 digest of the finished output. The output path names the input
+    /// (`cat.png`) until the worker renames it after hashing.
+    Md5,
+    /// The input name with text added: `{prefix}cat{suffix}.png`.
+    Affix { prefix: String, suffix: String },
+}
+
 /// One queued conversion (C++ `ConvertOption`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobOption {
@@ -124,6 +138,7 @@ pub struct JobOption {
     pub no_label: bool,
     /// Never overwrite: an existing output gets a `_1`, `_2`... suffix instead.
     pub preserve_existing_output: bool,
+    pub naming: OutputNaming,
     /// Mirror backend output to a console window.
     pub debug: bool,
 }
@@ -142,6 +157,7 @@ impl Default for JobOption {
             output_folder: None,
             no_label: false,
             preserve_existing_output: false,
+            naming: OutputNaming::Default,
             debug: false,
         }
     }
@@ -208,13 +224,22 @@ pub fn build_invocation(
 
     let Command { mut args, name, .. } = command;
     let ext = &job.output_ext;
-    let output = match &job.output_folder {
+    let output = match (&job.naming, &job.output_folder) {
         // `[last_separator..]` keeps the leading separator of the file name.
-        Some(folder) if job.preserve_existing_output => {
+        (OutputNaming::Default, Some(folder)) if job.preserve_existing_output => {
             format!("{folder}{}.{ext}", &naming::without_extension(input)[last_separator..])
         }
-        Some(folder) => format!("{folder}{}.{ext}", &name[last_separator..]),
-        None => format!("{name}.{ext}"),
+        (OutputNaming::Default, Some(folder)) => format!("{folder}{}.{ext}", &name[last_separator..]),
+        (OutputNaming::Default, None) => format!("{name}.{ext}"),
+        (custom, folder) => {
+            let folder = folder.as_deref().unwrap_or(&input[..last_separator]);
+            let stem = &naming::without_extension(input)[last_separator + 1..];
+            let (prefix, suffix) = match custom {
+                OutputNaming::Affix { prefix, suffix } => (prefix.as_str(), suffix.as_str()),
+                _ => ("", ""),
+            };
+            format!("{folder}\\{prefix}{stem}{suffix}.{ext}")
+        }
     };
 
     if !backend.model_dir.is_empty() {
@@ -575,6 +600,49 @@ mod tests {
         };
         let invocation = build_invocation(ConverterKind::Vulkan, &backend("", ""), &job).unwrap();
         assert_eq!(invocation.output, r"C:\pics\cat_png_waifu2x.png");
+    }
+
+    #[test]
+    fn affix_names_ignore_labels() {
+        let affix = |prefix: &str, suffix: &str| OutputNaming::Affix {
+            prefix: prefix.to_owned(),
+            suffix: suffix.to_owned(),
+        };
+        let output = |job: JobOption| {
+            build_invocation(ConverterKind::Vulkan, &backend("", ""), &job)
+                .unwrap()
+                .output
+        };
+
+        let same_folder = JobOption {
+            naming: affix("up_", ""),
+            ..job(1, "2.0")
+        };
+        assert_eq!(output(same_folder), r"C:\pics\up_cat.png");
+        let in_folder = JobOption {
+            naming: affix("", "_x2"),
+            output_folder: Some(r"C:\pics\output".to_owned()),
+            preserve_existing_output: true,
+            ..job(1, "2.0")
+        };
+        assert_eq!(output(in_folder), r"C:\pics\output\cat_x2.png");
+        let empty = JobOption {
+            naming: affix("", ""),
+            output_ext: "webp".to_owned(),
+            ..job(1, "2.0")
+        };
+        assert_eq!(output(empty), r"C:\pics\cat.webp");
+    }
+
+    #[test]
+    fn md5_output_starts_with_the_input_name() {
+        let job = JobOption {
+            naming: OutputNaming::Md5,
+            output_folder: Some(r"D:\out".to_owned()),
+            ..job(1, "2.0")
+        };
+        let invocation = build_invocation(ConverterKind::Cpp, &backend("", ""), &job).unwrap();
+        assert_eq!(invocation.output, r"D:\out\cat.png");
     }
 
     #[test]

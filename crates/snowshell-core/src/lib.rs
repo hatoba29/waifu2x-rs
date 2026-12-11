@@ -9,4 +9,5 @@ pub mod encode;
 pub mod failure;
 pub mod locale;
 pub mod naming;
+pub mod panel;
 pub mod settings;

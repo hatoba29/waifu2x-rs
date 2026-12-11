@@ -1,0 +1,5 @@
+# Link the C runtime statically, as the C++ release did (/MT): the executable then
+# runs without the Visual C++ Redistributable (no VCRUNTIME140.dll import). The cc
+# crate picks this up and builds bundled C code (libwebp) with /MT as well.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

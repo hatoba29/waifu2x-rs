@@ -6,9 +6,9 @@
 //! Here every change goes through [`Settings::normalize`], so the stored state is
 //! always one the menus can show.
 
-use crate::converter::{Backend, ConverterKind, JobOption};
+use crate::converter::{Backend, ConverterKind, JobOption, OutputNaming};
 use crate::encode::{self, EncodeOptions, PngCompression};
-use crate::locale::{Language, Strings};
+use crate::locale::Language;
 use crate::naming;
 
 /// Ratios offered by the Vulkan custom-scale dialog.
@@ -80,6 +80,14 @@ config_enum!(
         SameFolder,
         OutputFolder
     }
+);
+config_enum!(
+    /// How output files are named.
+    NameMode { Default, Md5, Affix }
+);
+config_enum!(
+    /// Where [`NameMode::Affix`] adds its text to the input name.
+    AffixPosition { Prefix, Suffix }
 );
 config_enum!(
     /// Whether to ask before converting.
@@ -164,6 +172,10 @@ pub struct Settings {
     output_ext: String,
     encode: EncodeOptions,
     output_dir_name: String,
+    name_mode: NameMode,
+    affix_position: AffixPosition,
+    /// Text added to the input name in [`NameMode::Affix`]; may be empty.
+    affix_text: String,
     backends: [Backend; 5],
     available: [bool; 5],
 }
@@ -186,6 +198,9 @@ impl Settings {
             output_ext: DEFAULT_OUTPUT_EXT.to_owned(),
             encode: EncodeOptions::default(),
             output_dir_name: DEFAULT_OUTPUT_DIR_NAME.to_owned(),
+            name_mode: NameMode::Default,
+            affix_position: AffixPosition::Suffix,
+            affix_text: String::new(),
             backends: ConverterKind::ALL.map(|kind| Backend {
                 exe_path: format!("{exe_dir}\\{}", kind.default_exe()),
                 ..Backend::default()
@@ -238,7 +253,27 @@ impl Settings {
         settings.custom_scale_ratio = text("ScaleRatio")
             .filter(|ratio| !ratio.is_empty())
             .unwrap_or_else(|| DEFAULT_SCALE_RATIO.to_owned());
-        settings.output_dir_name = text("OutputDirName").unwrap_or_else(|| DEFAULT_OUTPUT_DIR_NAME.to_owned());
+        settings.output_dir_name = text("OutputDirName")
+            .map(|name| name.trim().to_owned())
+            .filter(|name| valid_output_dir_name(name))
+            .unwrap_or_else(|| DEFAULT_OUTPUT_DIR_NAME.to_owned());
+        settings.name_mode = int("NameMode")
+            .and_then(NameMode::from_index)
+            .unwrap_or(NameMode::Default);
+        settings.affix_position = int("NameAffixPos")
+            .and_then(AffixPosition::from_index)
+            .unwrap_or(AffixPosition::Suffix);
+        // Saved in quotes, which the profile API removes, so that leading and
+        // trailing spaces survive.
+        settings.affix_text = text("NameAffixText")
+            .map(
+                |text| match text.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) {
+                    Some(unquoted) => unquoted.to_owned(),
+                    None => text,
+                },
+            )
+            .filter(|text| valid_affix_text(text))
+            .unwrap_or_default();
 
         for (kind, backend) in ConverterKind::ALL.iter().zip(&mut settings.backends) {
             let key = kind.config_key();
@@ -291,6 +326,9 @@ impl Settings {
             ("Snowshell", "Debug", u8::from(self.debug).to_string()),
             ("Snowshell", "ScaleRatio", self.custom_scale_ratio.clone()),
             ("Snowshell", "OutputDirName", self.output_dir_name.clone()),
+            ("Snowshell", "NameMode", self.name_mode.index().to_string()),
+            ("Snowshell", "NameAffixPos", self.affix_position.index().to_string()),
+            ("Snowshell", "NameAffixText", format!("\"{}\"", self.affix_text)),
         ];
         for section in ["Converter", "Model", "CustomOption"] {
             for kind in ConverterKind::ALL {
@@ -421,6 +459,35 @@ impl Settings {
         self.output_ext = ext.to_owned();
     }
 
+    /// Sets the output folder name. Returns `false` (and changes nothing) for a name
+    /// Windows cannot use as one folder (see [`valid_output_dir_name`]).
+    pub fn set_output_dir_name(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if !valid_output_dir_name(name) {
+            return false;
+        }
+        self.output_dir_name = name.to_owned();
+        true
+    }
+
+    pub fn set_name_mode(&mut self, mode: NameMode) {
+        self.name_mode = mode;
+    }
+
+    pub fn set_affix_position(&mut self, position: AffixPosition) {
+        self.affix_position = position;
+    }
+
+    /// Sets the text added to output names. Returns `false` (and changes nothing)
+    /// for text Windows cannot use in a file name (see [`valid_affix_text`]).
+    pub fn set_affix_text(&mut self, text: &str) -> bool {
+        if !valid_affix_text(text) {
+            return false;
+        }
+        self.affix_text = text.to_owned();
+        true
+    }
+
     /// Qualities are clamped to 1..=100.
     pub fn set_encode_options(&mut self, options: EncodeOptions) {
         self.encode = EncodeOptions {
@@ -482,6 +549,45 @@ impl Settings {
         &self.output_dir_name
     }
 
+    pub fn name_mode(&self) -> NameMode {
+        self.name_mode
+    }
+
+    pub fn affix_position(&self) -> AffixPosition {
+        self.affix_position
+    }
+
+    pub fn affix_text(&self) -> &str {
+        &self.affix_text
+    }
+
+    /// How [`Self::job_for_input`] names outputs.
+    pub fn output_naming(&self) -> OutputNaming {
+        match self.name_mode {
+            NameMode::Default => OutputNaming::Default,
+            NameMode::Md5 => OutputNaming::Md5,
+            NameMode::Affix => {
+                let text = self.affix_text.clone();
+                match self.affix_position {
+                    AffixPosition::Prefix => OutputNaming::Affix {
+                        prefix: text,
+                        suffix: String::new(),
+                    },
+                    AffixPosition::Suffix => OutputNaming::Affix {
+                        prefix: String::new(),
+                        suffix: text,
+                    },
+                }
+            }
+        }
+    }
+
+    /// Whether a file converted next to its input keeps the input's name (no text
+    /// is added), so the output can replace the input or another file.
+    pub fn warns_overwrite(&self) -> bool {
+        self.name_mode == NameMode::Affix && self.affix_text.is_empty() && self.export == Export::SameFolder
+    }
+
     pub fn backend(&self, kind: ConverterKind) -> &Backend {
         &self.backends[kind.index()]
     }
@@ -519,6 +625,7 @@ impl Settings {
             output_folder,
             no_label: false,
             preserve_existing_output: self.export == Export::OutputFolder,
+            naming: self.output_naming(),
             debug: self.debug,
         }
     }
@@ -546,56 +653,6 @@ impl Settings {
             converter_checked: self.converter,
         }
     }
-
-    /// The five `title: value` rows drawn on the main window. Real-ESRGAN has no
-    /// noise setting, so its first row is empty.
-    pub fn display_rows(&self, strings: &Strings) -> [(String, String); 5] {
-        let noise = match self.converter {
-            Some(ConverterKind::Esrgan) => (String::new(), String::new()),
-            _ => {
-                let value = match self.noise {
-                    Noise::None => &strings.text_noise_none,
-                    Noise::Low => &strings.text_noise_low,
-                    Noise::Mid => &strings.text_noise_mid,
-                    Noise::High => &strings.text_noise_high,
-                    Noise::VeryHigh => &strings.text_noise_very_high,
-                };
-                (strings.text_noise.clone(), value.clone())
-            }
-        };
-        let export = match self.export {
-            Export::SameFolder => &strings.text_export_same,
-            Export::OutputFolder => &strings.text_export_new,
-        };
-        let confirm = match self.confirm {
-            Confirm::Show => &strings.text_confirm_show,
-            Confirm::Skip => &strings.text_confirm_skip,
-        };
-        [
-            noise,
-            (strings.text_scale.clone(), format!("x{}", self.scale_ratio())),
-            (strings.text_gpu.clone(), self.processor_text().to_owned()),
-            (strings.text_export.clone(), export.clone()),
-            (strings.text_confirm.clone(), confirm.clone()),
-        ]
-    }
-
-    /// Value of the "converter" row (not translated).
-    fn processor_text(&self) -> &'static str {
-        let tta = self.tta == Tta::Enabled;
-        match (self.converter, self.gpu) {
-            (Some(ConverterKind::Vulkan), _) if tta => "VULKAN (TTA)",
-            (Some(ConverterKind::Vulkan), _) => "VULKAN",
-            (Some(ConverterKind::Cugan), _) if tta => "CUGAN (TTA)",
-            (Some(ConverterKind::Cugan), _) => "CUGAN",
-            (Some(ConverterKind::Esrgan), _) if tta || self.force_tta() => "ESRGAN (TTA)",
-            (Some(ConverterKind::Esrgan), _) => "ESRGAN",
-            (_, Gpu::Cpu) if tta => "CPU (TTA)",
-            (_, Gpu::Cpu) => "CPU",
-            (_, Gpu::Gpu) if tta => "GPU (TTA)",
-            (_, Gpu::Gpu) => "GPU",
-        }
-    }
 }
 
 /// Enabled/checked state of the menus, derived from [`Settings`].
@@ -617,6 +674,45 @@ pub struct MenuState {
     pub debug_checked: bool,
     pub language_checked: Language,
     pub converter_checked: Option<ConverterKind>,
+}
+
+/// Longest output folder name (a path component on NTFS).
+const MAX_DIR_NAME_LENGTH: usize = 255;
+/// Longest text added to output names, leaving room for the input name.
+pub const MAX_AFFIX_LENGTH: usize = 64;
+
+/// Characters Windows forbids in file and folder names.
+fn forbidden_name_char(c: char) -> bool {
+    c.is_control() || r#"<>:"/\|?*"#.contains(c)
+}
+
+/// Whether `text` can be added to a file name: empty, or up to
+/// [`MAX_AFFIX_LENGTH`] UTF-16 units without characters Windows forbids.
+pub fn valid_affix_text(text: &str) -> bool {
+    text.encode_utf16().count() <= MAX_AFFIX_LENGTH && !text.chars().any(forbidden_name_char)
+}
+
+/// Whether `name` can be the name of one folder next to the input: not empty, no
+/// path separators or other characters Windows forbids, no trailing dot or space,
+/// not `.`/`..` and not a reserved device name such as `CON` or `COM1`.
+pub fn valid_output_dir_name(name: &str) -> bool {
+    const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    if name.is_empty() || name.encode_utf16().count() > MAX_DIR_NAME_LENGTH || name.ends_with(['.', ' ']) {
+        return false;
+    }
+    if name.chars().any(forbidden_name_char) {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|rest| {
+            matches!(
+                rest,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    };
+    !(RESERVED.contains(&stem.as_str()) || numbered("COM") || numbered("LPT"))
 }
 
 /// Integer value of a config.ini entry: optional sign and leading digits after
@@ -830,6 +926,9 @@ mod tests {
         settings.set_debug(true);
         settings.set_language(Language::from_config(3));
         settings.set_output_ext("webp");
+        settings.set_name_mode(NameMode::Affix);
+        settings.set_affix_position(AffixPosition::Prefix);
+        assert!(settings.set_affix_text("hq "));
         settings.set_encode_options(EncodeOptions {
             jpeg_quality: 75,
             webp_lossless: false,
@@ -884,7 +983,7 @@ mod tests {
             .into_iter()
             .map(|(section, key, _)| format!("{section}/{key}"))
             .collect();
-        assert_eq!(keys.len(), 17 + 3 * 5);
+        assert_eq!(keys.len(), 20 + 3 * 5);
         assert!(keys.contains(&"Snowshell/ConverterNum".to_owned()));
         assert!(keys.contains(&"Converter/realesrgan-vulkan".to_owned()));
         assert!(keys.contains(&"CustomOption/waifu2x-caffe".to_owned()));
@@ -927,7 +1026,6 @@ mod tests {
         assert!(!menu.tta_enabled);
         assert_eq!(menu.tta_checked, Tta::Enabled);
         assert!(settings.job_for_input(r"C:\a\b.png", true).tta);
-        assert_eq!(settings.display_rows(&Strings::default())[2].1, "ESRGAN (TTA)");
     }
 
     #[test]
@@ -976,20 +1074,70 @@ mod tests {
     }
 
     #[test]
-    fn display_rows() {
-        let strings = Language::ENGLISH.strings();
-        let mut settings = load(Config::default().snowshell("ConverterNum", "0"), &all_converters());
-        settings.set_custom_scale("1.25");
-        let rows = settings.display_rows(&strings);
-        assert_eq!(rows[0], ("Anti Noise".to_owned(), "Medium".to_owned()));
-        assert_eq!(rows[1].1, "x1.25");
-        assert_eq!(rows[2].1, "GPU");
-        settings.set_gpu(Gpu::Cpu);
-        settings.set_tta(Tta::Enabled);
-        assert_eq!(settings.display_rows(&strings)[2].1, "CPU (TTA)");
+    fn reads_and_validates_naming() {
+        let defaults = load(Config::default(), &all_converters());
+        assert_eq!(defaults.name_mode(), NameMode::Default);
+        assert_eq!(defaults.affix_position(), AffixPosition::Suffix);
+        assert_eq!(defaults.affix_text(), "");
 
-        let esrgan = load(Config::default().snowshell("ConverterNum", "4"), &all_converters());
-        assert_eq!(esrgan.display_rows(&strings)[0], (String::new(), String::new()));
+        let config = Config::default()
+            .snowshell("NameMode", "7")
+            .snowshell("NameAffixPos", "-1")
+            .snowshell("NameAffixText", "a|b");
+        let settings = load(config, &all_converters());
+        assert_eq!(settings.name_mode(), NameMode::Default);
+        assert_eq!(settings.affix_position(), AffixPosition::Suffix);
+        assert_eq!(settings.affix_text(), "");
+
+        let mut settings = Settings::new(EXE_DIR);
+        for good in ["", " ", "_x2", "결과 ", "a.b"] {
+            assert!(settings.set_affix_text(good), "{good:?}");
+        }
+        for bad in ["a/b", "a\\b", "x:", "what?", "\t", &"a".repeat(MAX_AFFIX_LENGTH + 1)] {
+            assert!(!settings.set_affix_text(bad), "{bad:?}");
+        }
+        assert_eq!(settings.affix_text(), "a.b");
+    }
+
+    #[test]
+    fn jobs_carry_the_naming() {
+        let mut settings = load(Config::default(), &all_converters());
+        assert_eq!(
+            settings.job_for_input(r"C:\a\b.png", true).naming,
+            OutputNaming::Default
+        );
+        settings.set_name_mode(NameMode::Md5);
+        assert_eq!(settings.job_for_input(r"C:\a\b.png", true).naming, OutputNaming::Md5);
+
+        settings.set_name_mode(NameMode::Affix);
+        settings.set_affix_text("_up");
+        let suffix = OutputNaming::Affix {
+            prefix: String::new(),
+            suffix: "_up".to_owned(),
+        };
+        assert_eq!(settings.job_for_input(r"C:\a\b.png", true).naming, suffix);
+        settings.set_affix_position(AffixPosition::Prefix);
+        let prefix = OutputNaming::Affix {
+            prefix: "_up".to_owned(),
+            suffix: String::new(),
+        };
+        assert_eq!(settings.job_for_input(r"C:\a\b.png", true).naming, prefix);
+    }
+
+    #[test]
+    fn warns_when_the_output_keeps_the_input_name() {
+        let mut settings = Settings::new(EXE_DIR);
+        assert!(!settings.warns_overwrite(), "default naming adds labels");
+        settings.set_name_mode(NameMode::Affix);
+        assert!(settings.warns_overwrite());
+        settings.set_affix_text("_up");
+        assert!(!settings.warns_overwrite());
+        settings.set_affix_text("");
+        settings.set_export(Export::OutputFolder);
+        assert!(!settings.warns_overwrite(), "the output folder is separate");
+        settings.set_export(Export::SameFolder);
+        settings.set_name_mode(NameMode::Md5);
+        assert!(!settings.warns_overwrite());
     }
 
     #[test]
@@ -1007,5 +1155,34 @@ mod tests {
         assert_eq!(parse_profile_int("abc"), None);
         assert_eq!(parse_profile_int(""), None);
         assert_eq!(parse_profile_int("99999999999"), None);
+    }
+
+    #[test]
+    fn validates_output_dir_names() {
+        for good in ["output", "upscaled 2x", "결과", "a.b", "CONSOLE", "COM0", "LPT10"] {
+            assert!(valid_output_dir_name(good), "{good}");
+        }
+        for bad in [
+            "", "a/b", "a\\b", "x:", "what?", "dot.", "space ", "..", ".", "con", "Nul.txt", "com1", "LPT9",
+        ] {
+            assert!(!valid_output_dir_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn sets_output_dir_name() {
+        let mut settings = Settings::new(EXE_DIR);
+        assert!(settings.set_output_dir_name("  done  "));
+        assert_eq!(settings.output_dir_name(), "done");
+        assert!(!settings.set_output_dir_name("a/b"));
+        assert_eq!(settings.output_dir_name(), "done");
+
+        let loaded = load(
+            Config::default().snowshell("OutputDirName", "bad|name"),
+            &all_converters(),
+        );
+        assert_eq!(loaded.output_dir_name(), "output");
+        let loaded = load(Config::default().snowshell("OutputDirName", "big"), &all_converters());
+        assert_eq!(loaded.output_dir_name(), "big");
     }
 }
