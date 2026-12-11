@@ -552,7 +552,7 @@ fn debug_console_follows_the_backend() {
     fs::write(&input, IMAGE).unwrap();
     // A uniquely named copy, so the test can close exactly this console.
     let console_exe = dir.file("snowshell-console-test.exe");
-    fs::copy(env!("CARGO_BIN_EXE_waifu2x_snowshell"), &console_exe).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_waifu2x-rs"), &console_exe).unwrap();
     let exe = dir.fake_converter();
     let debug = |custom: &str| {
         job(
