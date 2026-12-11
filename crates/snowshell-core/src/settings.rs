@@ -7,6 +7,7 @@
 //! always one the menus can show.
 
 use crate::converter::{Backend, ConverterKind, JobOption};
+use crate::encode::{self, EncodeOptions, PngCompression};
 use crate::locale::{Language, Strings};
 use crate::naming;
 
@@ -161,6 +162,7 @@ pub struct Settings {
     /// Ratio used when `scale` is `Custom`.
     custom_scale_ratio: String,
     output_ext: String,
+    encode: EncodeOptions,
     output_dir_name: String,
     backends: [Backend; 5],
     available: [bool; 5],
@@ -182,6 +184,7 @@ impl Settings {
             debug: false,
             custom_scale_ratio: DEFAULT_SCALE_RATIO.to_owned(),
             output_ext: DEFAULT_OUTPUT_EXT.to_owned(),
+            encode: EncodeOptions::default(),
             output_dir_name: DEFAULT_OUTPUT_DIR_NAME.to_owned(),
             backends: ConverterKind::ALL.map(|kind| Backend {
                 exe_path: format!("{exe_dir}\\{}", kind.default_exe()),
@@ -213,6 +216,13 @@ impl Settings {
             Export::SameFolder
         };
         settings.output_ext = text("Extension").unwrap_or_else(|| DEFAULT_OUTPUT_EXT.to_owned());
+        let defaults = EncodeOptions::default();
+        settings.encode = EncodeOptions {
+            jpeg_quality: int("JpegQuality").map_or(defaults.jpeg_quality, encode::clamp_quality),
+            webp_lossless: int("WebpLossless").map_or(defaults.webp_lossless, |value| value != 0),
+            webp_quality: int("WebpQuality").map_or(defaults.webp_quality, encode::clamp_quality),
+            png_compression: int("PngCompression").and_then(PngCompression::from_config),
+        };
         settings.confirm = if int("Confirm").unwrap_or(0) == 0 {
             Confirm::Show
         } else {
@@ -264,6 +274,18 @@ impl Settings {
             ("Snowshell", "TileSize", self.tile_size.to_string()),
             ("Snowshell", "Export", self.export.index().to_string()),
             ("Snowshell", "Extension", self.output_ext.clone()),
+            ("Snowshell", "JpegQuality", self.encode.jpeg_quality.to_string()),
+            (
+                "Snowshell",
+                "WebpLossless",
+                u8::from(self.encode.webp_lossless).to_string(),
+            ),
+            ("Snowshell", "WebpQuality", self.encode.webp_quality.to_string()),
+            (
+                "Snowshell",
+                "PngCompression",
+                PngCompression::config_value(self.encode.png_compression).to_string(),
+            ),
             ("Snowshell", "Confirm", self.confirm.index().to_string()),
             ("Snowshell", "Lang", self.language.index().to_string()),
             ("Snowshell", "Debug", u8::from(self.debug).to_string()),
@@ -399,6 +421,15 @@ impl Settings {
         self.output_ext = ext.to_owned();
     }
 
+    /// Qualities are clamped to 1..=100.
+    pub fn set_encode_options(&mut self, options: EncodeOptions) {
+        self.encode = EncodeOptions {
+            jpeg_quality: options.jpeg_quality.clamp(1, 100),
+            webp_quality: options.webp_quality.clamp(1, 100),
+            ..options
+        };
+    }
+
     pub fn converter(&self) -> Option<ConverterKind> {
         self.converter
     }
@@ -443,6 +474,10 @@ impl Settings {
         &self.output_ext
     }
 
+    pub fn encode_options(&self) -> EncodeOptions {
+        self.encode
+    }
+
     pub fn output_dir_name(&self) -> &str {
         &self.output_dir_name
     }
@@ -480,6 +515,7 @@ impl Settings {
             tile_size: self.tile_size,
             force_cpu: self.gpu == Gpu::Cpu || (self.converter == Some(ConverterKind::Caffe) && !cuda),
             output_ext: self.output_ext.clone(),
+            encoding: self.encode.encoding_for(&self.output_ext),
             output_folder,
             no_label: false,
             preserve_existing_output: self.export == Export::OutputFolder,
@@ -794,12 +830,50 @@ mod tests {
         settings.set_debug(true);
         settings.set_language(Language::from_config(3));
         settings.set_output_ext("webp");
+        settings.set_encode_options(EncodeOptions {
+            jpeg_quality: 75,
+            webp_lossless: false,
+            webp_quality: 60,
+            png_compression: Some(PngCompression::High),
+        });
 
         let mut config = Config::default();
         for (section, key, value) in settings.to_config() {
             config = config.with(section, key, &value);
         }
         assert_eq!(load(config, &all_converters()), settings);
+    }
+
+    #[test]
+    fn reads_encode_options() {
+        let defaults = load(Config::default(), &all_converters());
+        assert_eq!(defaults.encode_options(), EncodeOptions::default());
+
+        let config = Config::default()
+            .snowshell("JpegQuality", "0")
+            .snowshell("WebpLossless", "0")
+            .snowshell("WebpQuality", "250")
+            .snowshell("PngCompression", "9");
+        let options = load(config, &all_converters()).encode_options();
+        assert_eq!(options.jpeg_quality, 1);
+        assert!(!options.webp_lossless);
+        assert_eq!(options.webp_quality, 100);
+        assert_eq!(options.png_compression, None);
+    }
+
+    #[test]
+    fn jobs_carry_the_output_encoding() {
+        use crate::encode::Encoding;
+
+        let mut settings = load(Config::default(), &all_converters());
+        assert_eq!(settings.job_for_input(r"C:.png", false).encoding, None);
+        settings.set_output_ext("jpg");
+        assert_eq!(
+            settings.job_for_input(r"C:.png", false).encoding,
+            Some(Encoding::Jpeg { quality: 90 })
+        );
+        settings.set_output_ext("bmp");
+        assert_eq!(settings.job_for_input(r"C:.png", false).encoding, None);
     }
 
     #[test]
@@ -810,7 +884,7 @@ mod tests {
             .into_iter()
             .map(|(section, key, _)| format!("{section}/{key}"))
             .collect();
-        assert_eq!(keys.len(), 13 + 3 * 5);
+        assert_eq!(keys.len(), 17 + 3 * 5);
         assert!(keys.contains(&"Snowshell/ConverterNum".to_owned()));
         assert!(keys.contains(&"Converter/realesrgan-vulkan".to_owned()));
         assert!(keys.contains(&"CustomOption/waifu2x-caffe".to_owned()));

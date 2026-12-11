@@ -47,6 +47,10 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+# Real PNG input for the encoding tests (already a dependency of snowshell-core).
+[target.'cfg(windows)'.dev-dependencies]
+png = "0.18"
+
 [build-dependencies]
 embed-resource = "3.0"
 embed-manifest = "1.5"

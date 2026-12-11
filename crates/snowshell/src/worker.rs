@@ -5,14 +5,16 @@
 //! queue and kills the running backend; failures of a cancelled batch are dropped.
 
 use std::collections::VecDeque;
-use std::io;
 use std::os::windows::io::RawHandle;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
+use std::{fs, io};
 
 use snowshell_core::converter::{Backend, ConverterKind, JobOption, build_invocation};
+use snowshell_core::encode::{self, EncodeError, Encoding};
 use snowshell_core::failure::{ConversionFailure, ErrorNotice, Stage};
+use snowshell_core::naming;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Threading::TerminateProcess;
 
@@ -20,7 +22,7 @@ use crate::errorlog::ErrorLog;
 use crate::probe::ReportContext;
 use crate::process::{self, ProcessGuard, RunError, RunRequest};
 use crate::publish::TempOutput;
-use crate::win::local_time;
+use crate::win::{local_time, os_error};
 
 /// One queued conversion.
 #[derive(Debug, Clone)]
@@ -247,7 +249,16 @@ fn convert(job: &Job, shared: &Shared, config: &WorkerConfig) -> Result<(), Box<
     }
     failure.command = format!("\"{}\" {}", backend.exe_path, invocation.args());
 
-    let temp = match TempOutput::create(&invocation.output) {
+    // When Snowshell encodes the output, the converter writes a PNG next to it.
+    let converter_output = match job.option.encoding {
+        Some(_) => format!(
+            "{}.{}",
+            naming::without_extension(&invocation.output),
+            encode::INTERMEDIATE_EXTENSION
+        ),
+        None => invocation.output.clone(),
+    };
+    let temp = match TempOutput::create(&converter_output) {
         Ok(temp) => temp,
         Err((stage, error)) => return fail(failure, stage, error),
     };
@@ -286,6 +297,21 @@ fn convert(job: &Job, shared: &Shared, config: &WorkerConfig) -> Result<(), Box<
     if let Err((stage, error)) = temp.validate() {
         return fail(failure, stage, error);
     }
+    let temp = match job.option.encoding {
+        None => temp,
+        Some(_) if cancelled(shared) => return fail(failure, Stage::Cancelled, None),
+        Some(encoding) => match encode_output(&temp, &invocation.output, encoding) {
+            Ok(encoded) => encoded,
+            Err(EncodeFailure {
+                stage,
+                error,
+                encode_error,
+            }) => {
+                failure.encode_error = encode_error;
+                return fail(failure, stage, error);
+            }
+        },
+    };
     // Publish under the lock so a cancel cannot slip in between check and move.
     let state = shared.lock();
     if state.cancel_requested || state.stopping {
@@ -298,6 +324,42 @@ fn convert(job: &Job, shared: &Shared, config: &WorkerConfig) -> Result<(), Box<
         Ok(_) => Ok(()),
         Err((stage, error)) => fail(failure, stage, error),
     }
+}
+
+fn cancelled(shared: &Shared) -> bool {
+    let state = shared.lock();
+    state.cancel_requested || state.stopping
+}
+
+struct EncodeFailure {
+    stage: Stage,
+    error: Option<u32>,
+    encode_error: Option<EncodeError>,
+}
+
+impl From<(Stage, Option<u32>)> for EncodeFailure {
+    fn from((stage, error): (Stage, Option<u32>)) -> Self {
+        Self {
+            stage,
+            error,
+            encode_error: None,
+        }
+    }
+}
+
+/// Encodes the converter's PNG into a new temporary file for `output`.
+fn encode_output(converted: &TempOutput, output: &str, encoding: Encoding) -> Result<TempOutput, EncodeFailure> {
+    let io_failure = |stage, error: io::Error| EncodeFailure::from((stage, Some(os_error(&error))));
+    let source = fs::read(converted.path()).map_err(|error| io_failure(Stage::ReadOutput, error))?;
+    let encoded = encode::encode(&source, encoding).map_err(|error| EncodeFailure {
+        stage: Stage::EncodeOutput,
+        error: None,
+        encode_error: Some(error),
+    })?;
+    drop(source);
+    let temp = TempOutput::create(output)?;
+    fs::write(temp.path(), encoded).map_err(|error| io_failure(Stage::WriteOutput, error))?;
+    Ok(temp)
 }
 
 /// Absolute, normalized form of a path (as `GetFullPathNameW`), or the input.

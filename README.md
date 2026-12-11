@@ -73,6 +73,15 @@ To change your conversion setting, select option at menu bar. <br/>
 > 2. Change extension to prefer file format. <br/>
 > 2-1. Check converter's HP to find which file format will be supported. <br/>
 
+### Output quality
+> For `jpg` and `webp` (and `png` with `PngCompression`), the converter writes a lossless PNG and Snowshell encodes the final file, so these settings work the same with every converter. Other extensions are written by the converter as before. <br/>
+> Set them in the `[Snowshell]` section of config.ini: <br/>
+> - `JpegQuality`: 1-100 (default 90). Transparent areas become white. <br/>
+> - `WebpLossless`: 1 = lossless (default), 0 = lossy with `WebpQuality` <br/>
+> - `WebpQuality`: 1-100 (default 90) <br/>
+> - `PngCompression`: 0 = keep the converter's PNG (default), 1 = fast, 2 = balanced, 3 = high (smallest, slowest) <br/>
+> WebP images can be at most 16383 pixels wide and high. <br/>
+
 ## To Use Advanced Option in Converter
 > 1. Open config.ini file (if there is no config.ini, launch Snowshell and close it) <br/>
 > 2. Check your converter and fill OptionString with currect option. <br/>
