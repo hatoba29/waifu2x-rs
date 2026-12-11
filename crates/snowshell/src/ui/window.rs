@@ -23,33 +23,33 @@ use snowshell_core::locale::{Language, Strings};
 use snowshell_core::settings::{
     CUGAN_SCALE_RATIOS, Confirm, Export, Gpu, Noise, OUTPUT_EXTENSIONS, Scale, Settings, Tta, VULKAN_SCALE_RATIOS,
 };
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetStockObject, HBITMAP, HBRUSH, InvalidateRect, WHITE_BRUSH};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColorBrush, InvalidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
     ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
 };
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, DrawMenuBar, GetMessageW, HMENU, IDC_ARROW,
-    IDCANCEL, LoadCursorW, LoadIconW, LoadMenuW, MB_ICONERROR, MB_ICONEXCLAMATION, MB_ICONWARNING, MB_OK,
-    MB_SYSTEMMODAL, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOWDEFAULT, SendMessageW, ShowWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DROPFILES,
-    WM_INITDIALOG, WM_INITMENU, WM_KEYDOWN, WM_PAINT, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, DrawMenuBar, GetDlgItem, GetMessageW, HMENU,
+    IDC_ARROW, IDCANCEL, LoadCursorW, LoadIconW, LoadMenuW, MB_ICONERROR, MB_ICONEXCLAMATION, MB_ICONWARNING, MB_OK,
+    MB_SYSTEMMODAL, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOZORDER, SendMessageW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_INITDIALOG, WM_INITMENU, WM_KEYDOWN, WM_PAINT,
+    WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
 };
 use windows::core::{HRESULT, HSTRING, w};
 
 use super::dialogs::{self, ScaleChoice};
 use super::ids::*;
 use super::menu;
-use super::paint::{self, Fonts, GdiObject, Scene};
+use super::paint::{self, Fonts, Scene, scale};
 
-/// Outer window size, as in the C++ build (the client area fits the 530x350 bitmap).
-const WINDOW_WIDTH: i32 = 530;
-const WINDOW_HEIGHT: i32 = 370;
+/// Fixed-size window with a title bar and system menu.
+const MAIN_STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_BORDER.0);
 
 /// Worker notifications, posted from the conversion thread.
 const WM_APP_PROGRESS: u32 = WM_APP + 1;
@@ -69,7 +69,8 @@ struct App {
     strings: Strings,
     /// Owned by the window, destroyed with it.
     menu: HMENU,
-    background: GdiObject<HBITMAP>,
+    /// DPI of the monitor the window is on; layout and fonts are scaled to it.
+    dpi: u32,
     fonts: Fonts,
     worker: Worker,
     /// Error notices from the worker, shown on `WM_APP_FAILED`.
@@ -154,7 +155,7 @@ fn create_window(settings: &Settings, strings: &Strings, ini: IniFile, exe_dir: 
             hInstance: instance,
             hIcon: LoadIconW(Some(instance), int_resource(IDI_ICON1))?,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hbrBackground: HBRUSH(GetStockObject(WHITE_BRUSH).0),
+            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
             lpszClassName: class_name,
             ..Default::default()
         };
@@ -171,11 +172,11 @@ fn create_window(settings: &Settings, strings: &Strings, ini: IniFile, exe_dir: 
             WINDOW_EX_STYLE::default(),
             class_name,
             &title,
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_BORDER,
+            MAIN_STYLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            WINDOW_WIDTH,
-            WINDOW_HEIGHT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
             None,
             Some(menu),
             Some(instance),
@@ -183,6 +184,9 @@ fn create_window(settings: &Settings, strings: &Strings, ini: IniFile, exe_dir: 
         )?;
         (hwnd, instance, menu)
     };
+    // Sized only now: the DPI is known once the window is on a monitor.
+    // SAFETY: queries our own window.
+    resize_window(hwnd, unsafe { GetDpiForWindow(hwnd) }, None);
 
     let result = App::new(hwnd, instance, menu, settings, strings, ini, exe_dir);
     match result {
@@ -208,10 +212,10 @@ impl App {
         ini: IniFile,
         exe_dir: &str,
     ) -> windows::core::Result<Self> {
-        let background = paint::load_background(instance, settings.language().background())
-            .ok_or_else(windows::core::Error::from_thread)?;
-        let fonts = Fonts::new();
-        create_format_box(hwnd, instance, &fonts, settings.output_ext())?;
+        // SAFETY: queries our own window.
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        let fonts = Fonts::new(dpi);
+        create_format_box(hwnd, instance, dpi, &fonts, settings.output_ext())?;
 
         let failures = Arc::new(Mutex::new(VecDeque::new()));
         let worker = {
@@ -247,7 +251,7 @@ impl App {
             settings: settings.clone(),
             strings: strings.clone(),
             menu,
-            background,
+            dpi,
             fonts,
             worker,
             failures,
@@ -285,16 +289,38 @@ impl App {
         self.settings.set_language(language);
         self.strings = language.strings();
         menu::localize(self.menu, &self.strings);
-        if let Some(background) = paint::load_background(self.instance, language.background()) {
-            self.background = background;
+    }
+
+    /// The window moved to a monitor with another DPI: rescale fonts and the
+    /// format box, then resize the window (keeping Windows' suggested position).
+    fn set_dpi(&mut self, dpi: u32, suggested: &RECT) {
+        self.dpi = dpi;
+        let fonts = Fonts::new(dpi);
+        // SAFETY: the format box is a child of our window; the new font is set
+        // before the old one is deleted.
+        unsafe {
+            if let Ok(combo) = GetDlgItem(Some(self.hwnd), i32::from(ID_EXT_COMBO)) {
+                place_format_box(combo, dpi);
+                SendMessageW(
+                    combo,
+                    WM_SETFONT,
+                    Some(WPARAM(fonts.small.0.0 as usize)),
+                    Some(LPARAM(1)),
+                );
+            }
         }
+        self.fonts = fonts;
+        resize_window(self.hwnd, dpi, Some(suggested));
+        // SAFETY: invalidates our own window.
+        let _ = unsafe { InvalidateRect(Some(self.hwnd), None, true) };
     }
 
     fn scene(&self) -> Scene {
         Scene {
-            background: self.background.0,
+            dpi: self.dpi,
             large_font: self.fonts.large.0,
             small_font: self.fonts.small.0,
+            hint: self.strings.text_drop_hint.clone(),
             rows: self.settings.display_rows(&self.strings),
             text_tab: self.strings.text_tab,
             converter: self.settings.converter(),
@@ -392,8 +418,51 @@ impl App {
     }
 }
 
+/// Sizes the window so its client area is the layout size at `dpi`. `position`
+/// supplies the top-left corner; otherwise the window keeps its place.
+fn resize_window(hwnd: HWND, dpi: u32, position: Option<&RECT>) {
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: scale(paint::CLIENT_WIDTH, dpi),
+        bottom: scale(paint::CLIENT_HEIGHT, dpi),
+    };
+    // SAFETY: plain calls on our own window with a valid RECT.
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(&mut rect, MAIN_STYLE, true, WINDOW_EX_STYLE::default(), dpi);
+        let (x, y, flags) = match position {
+            Some(position) => (position.left, position.top, SWP_NOZORDER | SWP_NOACTIVATE),
+            None => (0, 0, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE),
+        };
+        let _ = SetWindowPos(hwnd, None, x, y, rect.right - rect.left, rect.bottom - rect.top, flags);
+    }
+}
+
+/// Moves the format box to its layout position at `dpi`.
+fn place_format_box(combo: HWND, dpi: u32) {
+    let (left, top, width, height) = paint::FORMAT_BOX;
+    // SAFETY: repositions a child control of our window.
+    let _ = unsafe {
+        SetWindowPos(
+            combo,
+            None,
+            scale(left, dpi),
+            scale(top, dpi),
+            scale(width, dpi),
+            scale(height, dpi),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+}
+
 /// The output format combo box (C++ `hCombo`).
-fn create_format_box(hwnd: HWND, instance: HINSTANCE, fonts: &Fonts, current: &str) -> windows::core::Result<()> {
+fn create_format_box(
+    hwnd: HWND,
+    instance: HINSTANCE,
+    dpi: u32,
+    fonts: &Fonts,
+    current: &str,
+) -> windows::core::Result<()> {
     // SAFETY: creates a child control of our window and sends it plain messages.
     unsafe {
         let combo = CreateWindowExW(
@@ -401,11 +470,10 @@ fn create_format_box(hwnd: HWND, instance: HINSTANCE, fonts: &Fonts, current: &s
             w!("COMBOBOX"),
             None,
             WS_CHILD | WS_VISIBLE | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
-            440,
-            283,
-            67,
-            // Includes the drop-down list.
-            120,
+            0,
+            0,
+            0,
+            0,
             Some(hwnd),
             Some(HMENU(usize::from(ID_EXT_COMBO) as *mut c_void)),
             Some(instance),
@@ -419,6 +487,7 @@ fn create_format_box(hwnd: HWND, instance: HINSTANCE, fonts: &Fonts, current: &s
             }
         }
         SendMessageW(combo, WM_SETFONT, Some(WPARAM(fonts.small.0.0 as usize)), None);
+        place_format_box(combo, dpi);
     }
     Ok(())
 }
@@ -460,6 +529,13 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let id = (wparam.0 & 0xFFFF) as u16;
             let notification = ((wparam.0 >> 16) & 0xFFFF) as u32;
             on_command(hwnd, id, notification, HWND(lparam.0 as *mut c_void));
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let dpi = u32::from((wparam.0 & 0xFFFF) as u16);
+            // SAFETY: for WM_DPICHANGED, lParam points to the suggested window RECT.
+            let suggested = unsafe { *(lparam.0 as *const RECT) };
+            with_app(|app| app.set_dpi(dpi, &suggested));
             LRESULT(0)
         }
         WM_PAINT => {

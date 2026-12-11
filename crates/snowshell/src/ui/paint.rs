@@ -1,27 +1,45 @@
-//! Main window drawing: background bitmap and outlined text (C++ `WM_PAINT`).
+//! Main window drawing and layout (C++ `WM_PAINT`).
+//!
+//! Positions and sizes are in pixels at 96 DPI and scaled with [`scale`] to the
+//! window's DPI, so the window stays sharp on high-DPI monitors.
 
 use snowshell_core::converter::ConverterKind;
-use snowshell_core::locale::Background;
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, RECT};
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CLIP_STROKE_PRECIS, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, DeleteDC,
-    DeleteObject, EndPaint, FF_MODERN, FW_BOLD, HANGEUL_CHARSET, HBITMAP, HDC, HFONT, HGDIOBJ, LoadBitmapW,
-    OUT_OUTLINE_PRECIS, PAINTSTRUCT, PROOF_QUALITY, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_WINDOW, COLOR_WINDOWTEXT, CreateCompatibleBitmap,
+    CreateCompatibleDC, CreateFontW, DEFAULT_CHARSET, DeleteDC, DeleteObject, EndPaint, FF_MODERN, FW_BOLD, FillRect,
+    GetSysColor, GetSysColorBrush, HDC, HFONT, HGDIOBJ, OUT_OUTLINE_PRECIS, PAINTSTRUCT, SRCCOPY, SelectObject,
+    SetBkMode, SetTextAlign, SetTextColor, TA_CENTER, TA_LEFT, TA_RIGHT, TA_TOP, TEXT_ALIGN_OPTIONS, TRANSPARENT,
     TextOutW, VARIABLE_PITCH,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::w;
 
-use super::ids::{IDB_BITMAP1, IDB_BITMAP2, IDB_BITMAP3, IDB_BITMAP4, int_resource};
+/// The DPI that layout values are given in.
+pub const BASE_DPI: u32 = 96;
 
-const TEXT_COLOR: COLORREF = rgb(0xef, 0xef, 0xef);
-const BORDER_COLOR: COLORREF = rgb(0x21, 0x21, 0x21);
+/// Client area size.
+pub const CLIENT_WIDTH: i32 = 516;
+pub const CLIENT_HEIGHT: i32 = 314;
+
+/// Output format combo box: left, top, width, and height including its drop-down list.
+pub const FORMAT_BOX: (i32, i32, i32, i32) = (440, 283, 67, 120);
+
+const LARGE_FONT_HEIGHT: i32 = 35;
+const SMALL_FONT_HEIGHT: i32 = 15;
+/// Top of the drag-and-drop hint.
+const HINT_TOP: i32 = 40;
 /// Top of the first settings row and the distance between rows.
 const ROW_TOP: i32 = 133;
 const ROW_HEIGHT: i32 = 33;
+const MARGIN: i32 = 7;
+/// Arrow pointing at the format box.
+const ARROW: (i32, i32) = (410, 288);
 
-const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
-    COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)
+/// Converts a 96-DPI length to `dpi`.
+pub fn scale(value: i32, dpi: u32) -> i32 {
+    let dpi = i64::from(dpi);
+    ((i64::from(value) * dpi + i64::from(BASE_DPI) / 2) / i64::from(BASE_DPI)) as i32
 }
 
 /// A GDI object deleted on drop.
@@ -34,19 +52,20 @@ impl<T: Into<HGDIOBJ> + Copy> Drop for GdiObject<T> {
     }
 }
 
-/// Fonts used for the settings rows and the small labels (and the format combo box).
+/// Fonts for the hint and settings rows and for the small labels (and the format
+/// combo box), sized for one DPI.
 pub struct Fonts {
     pub large: GdiObject<HFONT>,
     pub small: GdiObject<HFONT>,
 }
 
 impl Fonts {
-    pub fn new() -> Self {
+    pub fn new(dpi: u32) -> Self {
         let font = |height: i32| {
             // SAFETY: creates a font object from constant parameters.
             GdiObject(unsafe {
                 CreateFontW(
-                    height,
+                    scale(height, dpi),
                     0,
                     0,
                     0,
@@ -54,40 +73,29 @@ impl Fonts {
                     0,
                     0,
                     0,
-                    HANGEUL_CHARSET,
+                    DEFAULT_CHARSET,
                     OUT_OUTLINE_PRECIS,
-                    CLIP_STROKE_PRECIS,
-                    PROOF_QUALITY,
+                    CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY,
                     u32::from(VARIABLE_PITCH.0) | u32::from(FF_MODERN.0),
                     w!("Malgun Gothic"),
                 )
             })
         };
         Self {
-            large: font(35),
-            small: font(15),
+            large: font(LARGE_FONT_HEIGHT),
+            small: font(SMALL_FONT_HEIGHT),
         }
     }
 }
 
-/// Loads the background for a language.
-pub fn load_background(instance: HINSTANCE, background: Background) -> Option<GdiObject<HBITMAP>> {
-    let id = match background {
-        Background::Default => IDB_BITMAP1,
-        Background::Korean => IDB_BITMAP2,
-        Background::Japanese => IDB_BITMAP3,
-        Background::Chinese => IDB_BITMAP4,
-    };
-    // SAFETY: loads a bitmap resource of this module; failure returns a null handle.
-    let bitmap = unsafe { LoadBitmapW(Some(instance), int_resource(id)) };
-    (!bitmap.is_invalid()).then_some(GdiObject(bitmap))
-}
-
 /// Everything drawn on the window, copied out of the app state before painting.
 pub struct Scene {
-    pub background: HBITMAP,
+    pub dpi: u32,
     pub large_font: HFONT,
     pub small_font: HFONT,
+    /// Drag-and-drop hint at the top.
+    pub hint: String,
     /// The five `(title, value)` rows.
     pub rows: [(String, String); 5],
     /// Value column, in units of 12.5 pixels (language files' `INT_TEXT_TAB`).
@@ -119,55 +127,49 @@ pub fn paint(hwnd: HWND, scene: Option<&Scene>) {
 /// # Safety
 /// `hdc` must be a valid memory DC and the scene's handles valid GDI objects.
 unsafe fn draw(hdc: HDC, rect: &RECT, scene: &Scene) {
+    let px = |value: i32| scale(value, scene.dpi);
     unsafe {
-        let source = CreateCompatibleDC(Some(hdc));
-        let old_source = SelectObject(source, scene.background.into());
-        let _ = BitBlt(hdc, 0, 0, rect.right, rect.bottom, Some(source), 0, 0, SRCCOPY);
-        SelectObject(source, old_source);
-        let _ = DeleteDC(source);
-
+        FillRect(hdc, rect, GetSysColorBrush(COLOR_WINDOW));
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, TEXT_COLOR);
+        SetTextColor(hdc, windows::Win32::Foundation::COLORREF(GetSysColor(COLOR_WINDOWTEXT)));
+
         let old_font = SelectObject(hdc, scene.large_font.into());
-        let value_x = (f64::from(scene.text_tab) * 12.5 + 7.0) as i32;
+        text(hdc, TA_CENTER, rect.right / 2, px(HINT_TOP), &scene.hint);
+        let value_x = px((f64::from(scene.text_tab) * 12.5) as i32 + MARGIN);
         for (row, (title, value)) in scene.rows.iter().enumerate() {
-            let y = ROW_TOP + ROW_HEIGHT * row as i32;
-            outlined_text(hdc, 7, y, title, 2);
-            outlined_text(hdc, value_x, y, value, 2);
+            let y = px(ROW_TOP + ROW_HEIGHT * row as i32);
+            text(hdc, TA_LEFT, px(MARGIN), y, title);
+            text(hdc, TA_LEFT, value_x, y, value);
         }
 
         SelectObject(hdc, scene.small_font.into());
         if let Some(converter) = scene.converter {
-            // Positions of the C++ version, which right-aligns the names by hand.
-            let x = match converter {
-                ConverterKind::Cpp => 375,
-                ConverterKind::Caffe => 430,
-                ConverterKind::Vulkan => 385,
-                ConverterKind::Cugan => 405,
-                ConverterKind::Esrgan => 400,
-            };
-            outlined_text(hdc, x, 2, converter.display_name(), 1);
+            text(hdc, TA_RIGHT, rect.right - px(MARGIN), px(2), converter.display_name());
         }
-        // Arrow pointing at the output format box.
-        outlined_text(hdc, 410, 288, " =▶", 1);
+        text(hdc, TA_LEFT, px(ARROW.0), px(ARROW.1), " =▶");
         SelectObject(hdc, old_font);
     }
 }
 
-/// Text with a `border`-pixel outline (C++ `prtTextBorder`).
-///
 /// # Safety
 /// `hdc` must be a valid DC.
-unsafe fn outlined_text(hdc: HDC, x: i32, y: i32, text: &str, border: i32) {
+unsafe fn text(hdc: HDC, align: TEXT_ALIGN_OPTIONS, x: i32, y: i32, text: &str) {
     let wide: Vec<u16> = text.encode_utf16().collect();
     unsafe {
-        let color = SetTextColor(hdc, BORDER_COLOR);
-        for dx in -border..=border {
-            for dy in -border..=border {
-                let _ = TextOutW(hdc, x + dx, y + dy, &wide);
-            }
-        }
-        SetTextColor(hdc, color);
+        SetTextAlign(hdc, align | TA_TOP);
         let _ = TextOutW(hdc, x, y, &wide);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scales_lengths() {
+        assert_eq!(scale(35, 96), 35);
+        assert_eq!(scale(35, 120), 44);
+        assert_eq!(scale(35, 144), 53);
+        assert_eq!(scale(516, 192), 1032);
     }
 }

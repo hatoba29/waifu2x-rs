@@ -4,27 +4,16 @@
 //! (the C++ version extracted UTF-16 files next to the executable). Keys missing from
 //! a language fall back to English, the only file required to be complete.
 
-/// Background bitmap variant drawn behind the main window text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Background {
-    Default,
-    Korean,
-    Japanese,
-    Chinese,
-}
-
 struct LanguageEntry {
     file: &'static str,
     source: &'static str,
-    background: Background,
 }
 
 macro_rules! language {
-    ($file:literal, $background:ident) => {
+    ($file:literal) => {
         LanguageEntry {
             file: $file,
             source: include_str!(concat!("../lang/", $file)),
-            background: Background::$background,
         }
     };
 }
@@ -34,10 +23,10 @@ macro_rules! language {
 /// Versions before 3.1 also had German (4), Swedish (5, 8), Portuguese (6),
 /// Ukrainian (7) and Russian (9); those values now select English.
 const LANGUAGES: [LanguageEntry; 4] = [
-    language!("Korean.ini", Korean),
-    language!("English.ini", Default),
-    language!("Japanese.ini", Japanese),
-    language!("Chinese.ini", Chinese),
+    language!("Korean.ini"),
+    language!("English.ini"),
+    language!("Japanese.ini"),
+    language!("Chinese.ini"),
 ];
 
 const ENGLISH: Language = Language(1);
@@ -85,10 +74,6 @@ impl Language {
 
     pub fn file_name(self) -> &'static str {
         LANGUAGES[self.index()].file
-    }
-
-    pub fn background(self) -> Background {
-        LANGUAGES[self.index()].background
     }
 
     /// Strings of this language, with English for missing keys.
@@ -175,6 +160,7 @@ strings! {
     menu_confirm_show = "STRING_MENU_CONFIRM_SHOW",
     menu_confirm_skip = "STRING_MENU_CONFIRM_SKIP",
     menu_confirm_debug = "STRING_MENU_CONFIRM_DEBUG",
+    text_drop_hint = "STRING_TEXT_DROP_HINT",
     text_noise = "STRING_TEXT_NOISE",
     text_noise_none = "STRING_TEXT_NOISE_NONE",
     text_noise_low = "STRING_TEXT_NOISE_LOW",
@@ -287,12 +273,5 @@ mod tests {
         assert_eq!(Language::from_os_language("Chinese").map(Language::index), Some(3));
         assert_eq!(Language::from_os_language("German"), None);
         assert_eq!(Language::from_os_language(""), None);
-    }
-
-    #[test]
-    fn picks_backgrounds() {
-        assert_eq!(Language::from_config(0).background(), Background::Korean);
-        assert_eq!(Language::from_config(1).background(), Background::Default);
-        assert_eq!(Language::from_config(3).background(), Background::Chinese);
     }
 }

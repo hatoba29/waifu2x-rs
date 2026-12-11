@@ -4,10 +4,6 @@
 
 #define IDR_MENU1                       101
 #define IDI_ICON1                       102
-#define IDB_BITMAP1                     103
-#define IDB_BITMAP2                     104
-#define IDB_BITMAP3                     105
-#define IDB_BITMAP4                     106
 #define IDD_DIALOG1                     131
 #define IDD_DIALOG2                     133
 #define IDD_DIALOG3                     134

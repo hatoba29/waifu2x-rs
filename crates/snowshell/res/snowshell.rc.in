@@ -77,11 +77,6 @@ BEGIN
     END
 END
 
-IDB_BITMAP1 BITMAP "@RES_DIR@/BG.bmp"
-IDB_BITMAP2 BITMAP "@RES_DIR@/BG_Korean.bmp"
-IDB_BITMAP3 BITMAP "@RES_DIR@/BG_Japanese.bmp"
-IDB_BITMAP4 BITMAP "@RES_DIR@/BG_Chinese.bmp"
-
 // Lowest icon ID first so it becomes the application icon.
 IDI_ICON1 ICON "@RES_DIR@/ICON.ico"
 

@@ -2,8 +2,9 @@
 <!--
   Embedded by build.rs (embed-manifest), for both MSVC and GNU targets.
   - Common Controls v6: themed progress bar / combo boxes, as in the C++ build.
-  - No dpiAware element: the window is a fixed 530x350 bitmap layout and the C++
-    build disabled DPI awareness, so Windows scales it.
+  - Per-monitor DPI awareness (v2, with the per-monitor v1 fallback): the window
+    scales its own layout and fonts, so text stays sharp instead of being stretched
+    by Windows. Dialog templates are scaled by Windows under v2.
   - No activeCodePage element: config.ini files written by older versions may be
     ANSI in the system code page, which GetPrivateProfileStringW decodes with it.
 -->
@@ -22,6 +23,12 @@
       </requestedPrivileges>
     </security>
   </trustInfo>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
       <!-- Windows 10 / 11 -->
