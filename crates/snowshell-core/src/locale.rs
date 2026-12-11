@@ -137,6 +137,9 @@ macro_rules! strings {
 
 strings! {
     about = "STRING_UI_ABOUT",
+    ok = "STRING_UI_OK",
+    yes = "STRING_UI_YES",
+    no = "STRING_UI_NO",
     quit = "STRING_UI_QUIT",
     drop_title = "STRING_UI_DROP_TITLE",
     drop_folders = "STRING_UI_DROP_FOLDERS",

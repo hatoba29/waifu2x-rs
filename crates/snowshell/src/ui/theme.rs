@@ -54,6 +54,10 @@ pub const MUTED: COLORREF = rgb(0x7f8796);
 pub const BRIGHT: COLORREF = rgb(0xd7dae0);
 pub const LABEL: COLORREF = rgb(0x9da5b4);
 pub const BLUE: COLORREF = rgb(0x61afef);
+/// Primary buttons under the mouse and pressed.
+pub const BLUE_HOVER: COLORREF = rgb(0x7dbdf2);
+pub const BLUE_PRESSED: COLORREF = rgb(0x4d9bdb);
+pub const YELLOW: COLORREF = rgb(0xe5c07b);
 pub const RED: COLORREF = rgb(0xe06c75);
 /// Close button background on hover.
 pub const CLOSE_HOVER: COLORREF = rgb(0xc4434e);
@@ -68,6 +72,9 @@ pub mod glyph {
     pub const SETTINGS: &str = "\u{E713}";
     pub const PICTURE: &str = "\u{EB9F}";
     pub const ARROW_UP: &str = "\u{E74A}";
+    pub const INFO: &str = "\u{E946}";
+    pub const WARNING: &str = "\u{E7BA}";
+    pub const ERROR: &str = "\u{EA39}";
 }
 
 /// A GDI object deleted on drop.
@@ -107,6 +114,8 @@ pub struct Fonts {
     pub icon_small: GdiObject<HFONT>,
     /// Settings gear.
     pub icon: GdiObject<HFONT>,
+    /// Message dialog icons.
+    pub icon_medium: GdiObject<HFONT>,
     /// Picture in the drop area.
     pub icon_large: GdiObject<HFONT>,
     pub icon_badge: GdiObject<HFONT>,
@@ -117,9 +126,14 @@ thread_local! {
     static CHEVRON_FONT: Cell<HFONT> = const { Cell::new(HFONT(std::ptr::null_mut())) };
 }
 
-/// The chevron font of the current [`Fonts`].
+/// The chevron font of the main window's [`Fonts`].
 pub fn chevron_font() -> HFONT {
     CHEVRON_FONT.with(Cell::get)
+}
+
+/// Makes the drop-down lists use `fonts`. They must stay alive until replaced.
+pub fn set_chevron_font(fonts: &Fonts) {
+    CHEVRON_FONT.with(|font| font.set(fonts.icon_small.0));
 }
 
 impl Fonts {
@@ -149,18 +163,17 @@ impl Fonts {
         };
         let normal = FW_NORMAL.0 as i32;
         let semibold = FW_SEMIBOLD.0 as i32;
-        let fonts = Self {
+        Self {
             body: font(13, normal, &face),
             small: font(12, normal, &face),
             strong: font(13, semibold, &face),
             title: font(17, semibold, &face),
             icon_small: font(10, normal, &icons),
             icon: font(15, normal, &icons),
+            icon_medium: font(28, normal, &icons),
             icon_large: font(52, normal, &icons),
             icon_badge: font(13, FW_BOLD.0 as i32, &icons),
-        };
-        CHEVRON_FONT.with(|font| font.set(fonts.icon_small.0));
-        fonts
+        }
     }
 }
 

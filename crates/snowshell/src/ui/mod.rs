@@ -5,6 +5,7 @@ mod dialogs;
 mod dragdrop;
 pub mod ids;
 mod layout;
+mod message;
 mod paint;
 mod theme;
 pub mod window;

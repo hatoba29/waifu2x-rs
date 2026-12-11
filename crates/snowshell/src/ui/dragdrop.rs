@@ -23,6 +23,7 @@ use windows::Win32::System::Ole::{
     ReleaseStgMedium, RevokeDragDrop,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::{CLSID_DragDropHelper, DragQueryFileW, HDROP, IDropTargetHelper};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SendMessageW};
 use windows::core::{Ref, implement};
@@ -179,7 +180,10 @@ impl IDropTarget_Impl for DropTarget_Impl {
         pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        let accepted = !BLOCKED.with(Cell::get) && data.as_ref().is_some_and(has_files);
+        // A disabled window has a modal dialog open (message or file dialog).
+        // SAFETY: queries our own window.
+        let enabled = unsafe { IsWindowEnabled(self.hwnd()) }.as_bool();
+        let accepted = enabled && !BLOCKED.with(Cell::get) && data.as_ref().is_some_and(has_files);
         self.accepted.store(accepted, Ordering::Relaxed);
         let effect_value = self.effect();
         // SAFETY: OLE passes a valid effect pointer.

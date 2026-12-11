@@ -46,14 +46,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE,
     EN_KILLFOCUS, EN_SETFOCUS, GetDlgCtrlID, GetMessageW, GetParent, GetWindowTextLengthW, GetWindowTextW, HCURSOR,
     HICON, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND, IMAGE_ICON, IsWindowVisible, LR_DEFAULTCOLOR, LoadCursorW,
-    LoadIconW, LoadImageW, MB_ICONERROR, MB_ICONEXCLAMATION, MB_ICONWARNING, MB_OK, MB_SYSTEMMODAL, MF_SEPARATOR,
-    MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_MINIMIZE, SW_SHOWDEFAULT, SW_SHOWNA,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetCursor, SetWindowPos, SetWindowTextW, ShowWindow,
-    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenuEx, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
-    WM_DRAWITEM, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WNDCLASSW, WS_CAPTION, WS_CLIPCHILDREN,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE,
+    SW_MINIMIZE, SW_SHOWDEFAULT, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetCursor,
+    SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenuEx,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR,
+    WNDCLASSW, WS_CAPTION, WS_CLIPCHILDREN, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::{HRESULT, HSTRING, w};
 
@@ -62,6 +61,7 @@ use super::dialogs;
 use super::dragdrop;
 use super::ids::*;
 use super::layout::{EDIT_PADDING, Hit, ICON_SIZE, Layout};
+use super::message::{self, Icon, Labels};
 use super::paint::{self, Busy, EditFrame, FontSet, PanelRow, Scene};
 use super::theme::{self, Fonts, scale};
 
@@ -196,11 +196,12 @@ pub fn run() -> i32 {
     let settings = Settings::load(&ini, &exe_dir, probe::os_language().as_deref(), &SystemProbe);
     let strings = settings.language().strings();
     if settings.converter().is_none() {
-        dialogs::message_box(
+        message::alert(
             None,
+            Icon::Warning,
             &strings.no_converter_message,
             &strings.no_converter_title,
-            MB_OK | MB_ICONEXCLAMATION | MB_SYSTEMMODAL,
+            &Labels::new(&strings, settings.language()),
         );
         return 1;
     }
@@ -251,7 +252,7 @@ fn exe_dir() -> Option<String> {
 }
 
 fn fatal(text: &str) {
-    dialogs::message_box(None, text, APP_NAME, MB_OK | MB_ICONERROR);
+    message::alert(None, Icon::Error, text, APP_NAME, &Labels::english());
 }
 
 fn create_window(settings: &Settings, strings: &Strings, ini: IniFile, exe_dir: &str) -> windows::core::Result<HWND> {
@@ -399,6 +400,7 @@ impl App {
 
     /// Hands the current fonts to the controls and reloads the DPI-sized icon.
     fn apply_fonts(&mut self) {
+        theme::set_chevron_font(&self.fonts);
         let body = self.fonts.body.0;
         for combo in &self.combos {
             controls::set_font(combo.hwnd, body);
@@ -714,6 +716,11 @@ impl App {
         let _ = self.ini.write_all(&self.settings.to_config());
         // Dropping the worker cancels the queue and waits for its thread.
     }
+}
+
+/// Button texts and font for message dialogs, in the current language.
+fn labels() -> Labels {
+    with_app(|app| Labels::new(&app.strings, app.settings.language())).unwrap_or_else(Labels::english)
 }
 
 /// Runs `f` with a DC of `hwnd`.
@@ -1125,7 +1132,7 @@ fn on_choice(hwnd: HWND, field: Field, value: i32) {
         })
     });
     let Some(ask) = ask else { return };
-    let declined = ask.is_some_and(|(message, title)| !dialogs::confirm(hwnd, &message, &title));
+    let declined = ask.is_some_and(|(message, title)| !message::confirm(hwnd, &message, &title, &labels()));
     if declined {
         // Put the list back on the current scale.
         with_app(|app| {
@@ -1160,7 +1167,7 @@ fn show_credit(hwnd: HWND) {
             "Creator: hatoba29\n\nEmail: (hatoba29@naver.com)\nGitHub: https://github.com/hatoba29\n",
         )
     };
-    dialogs::inform(hwnd, text, &title);
+    message::alert(Some(hwnd), Icon::Info, text, &title, &labels());
 }
 
 /// Inputs gathered for one drop, file selection or command line.
@@ -1183,6 +1190,7 @@ fn execute(hwnd: HWND, paths: Vec<OsString>) {
         return;
     };
     let strings = &batch.strings;
+    let labels = labels();
     for error in &batch.errors {
         let text = format!(
             "Failed to read input:\n{}\n\nWindows error {}: {}",
@@ -1190,20 +1198,21 @@ fn execute(hwnd: HWND, paths: Vec<OsString>) {
             error.error,
             error_text(error.error)
         );
-        dialogs::message_box(Some(hwnd), &text, "Error", MB_ICONERROR | MB_SYSTEMMODAL | MB_OK);
+        message::alert(Some(hwnd), Icon::Error, &text, "Error", &labels);
     }
     if !batch.too_long.is_empty() {
-        dialogs::message_box(
+        message::alert(
             Some(hwnd),
+            Icon::Error,
             &too_long_message(&batch.too_long, strings),
             &strings.too_long_path_title,
-            MB_ICONERROR | MB_SYSTEMMODAL | MB_OK,
+            &labels,
         );
     }
     if batch.jobs.is_empty() {
         return;
     }
-    if batch.confirm && !dialogs::confirm(hwnd, &strings.confirm_message, &strings.confirm_title) {
+    if batch.confirm && !message::confirm(hwnd, &strings.confirm_message, &strings.confirm_title, &labels) {
         return;
     }
     with_app(|app| app.enqueue(batch.jobs));
@@ -1239,7 +1248,7 @@ fn request_abort(hwnd: HWND) {
     }) else {
         return;
     };
-    if !busy || !dialogs::confirm(hwnd, &message, &title) {
+    if !busy || !message::confirm(hwnd, &message, &title, &labels()) {
         return;
     }
     with_app(|app| {
@@ -1276,6 +1285,6 @@ fn show_failures(hwnd: HWND) {
             Some((text, app.strings.convert_error_title.clone()))
         });
         let Some(Some((text, title))) = next else { break };
-        dialogs::message_box(Some(hwnd), &text, &title, MB_ICONWARNING | MB_OK);
+        message::alert(Some(hwnd), Icon::Warning, &text, &title, &labels());
     }
 }
