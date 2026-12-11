@@ -4,7 +4,7 @@ members = ["crates/snowshell-core", "crates/snowshell"]
 
 [workspace.package]
 # Pre-release suffixes are dropped from the Windows VERSIONINFO (see crates/snowshell/build.rs).
-version = "3.0.0"
+version = "3.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
