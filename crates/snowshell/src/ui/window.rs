@@ -24,7 +24,7 @@ use snowshell_core::settings::{
     CUGAN_SCALE_RATIOS, Confirm, Export, Gpu, Noise, OUTPUT_EXTENSIONS, Scale, Settings, Tta, VULKAN_SCALE_RATIOS,
 };
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetStockObject, HBITMAP, HBRUSH, InvalidateRect, WHITE_BRUSH};
+use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColorBrush, InvalidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
     ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
@@ -45,9 +45,9 @@ use windows::core::{HRESULT, HSTRING, w};
 use super::dialogs::{self, ScaleChoice};
 use super::ids::*;
 use super::menu;
-use super::paint::{self, Fonts, GdiObject, Scene};
+use super::paint::{self, Fonts, Scene};
 
-/// Outer window size, as in the C++ build (the client area fits the 530x350 bitmap).
+/// Outer window size, as in the C++ build.
 const WINDOW_WIDTH: i32 = 530;
 const WINDOW_HEIGHT: i32 = 370;
 
@@ -69,7 +69,6 @@ struct App {
     strings: Strings,
     /// Owned by the window, destroyed with it.
     menu: HMENU,
-    background: GdiObject<HBITMAP>,
     fonts: Fonts,
     worker: Worker,
     /// Error notices from the worker, shown on `WM_APP_FAILED`.
@@ -154,7 +153,7 @@ fn create_window(settings: &Settings, strings: &Strings, ini: IniFile, exe_dir: 
             hInstance: instance,
             hIcon: LoadIconW(Some(instance), int_resource(IDI_ICON1))?,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hbrBackground: HBRUSH(GetStockObject(WHITE_BRUSH).0),
+            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
             lpszClassName: class_name,
             ..Default::default()
         };
@@ -208,8 +207,6 @@ impl App {
         ini: IniFile,
         exe_dir: &str,
     ) -> windows::core::Result<Self> {
-        let background = paint::load_background(instance, settings.language().background())
-            .ok_or_else(windows::core::Error::from_thread)?;
         let fonts = Fonts::new();
         create_format_box(hwnd, instance, &fonts, settings.output_ext())?;
 
@@ -247,7 +244,6 @@ impl App {
             settings: settings.clone(),
             strings: strings.clone(),
             menu,
-            background,
             fonts,
             worker,
             failures,
@@ -285,16 +281,13 @@ impl App {
         self.settings.set_language(language);
         self.strings = language.strings();
         menu::localize(self.menu, &self.strings);
-        if let Some(background) = paint::load_background(self.instance, language.background()) {
-            self.background = background;
-        }
     }
 
     fn scene(&self) -> Scene {
         Scene {
-            background: self.background.0,
             large_font: self.fonts.large.0,
             small_font: self.fonts.small.0,
+            hint: self.strings.text_drop_hint.clone(),
             rows: self.settings.display_rows(&self.strings),
             text_tab: self.strings.text_tab,
             converter: self.settings.converter(),

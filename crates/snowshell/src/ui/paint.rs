@@ -1,28 +1,22 @@
-//! Main window drawing: background bitmap and outlined text (C++ `WM_PAINT`).
+//! Main window drawing (C++ `WM_PAINT`).
 
 use snowshell_core::converter::ConverterKind;
-use snowshell_core::locale::Background;
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CLIP_STROKE_PRECIS, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, DeleteDC,
-    DeleteObject, EndPaint, FF_MODERN, FW_BOLD, HANGEUL_CHARSET, HBITMAP, HDC, HFONT, HGDIOBJ, LoadBitmapW,
-    OUT_OUTLINE_PRECIS, PAINTSTRUCT, PROOF_QUALITY, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
-    TextOutW, VARIABLE_PITCH,
+    BeginPaint, BitBlt, CLIP_STROKE_PRECIS, COLOR_WINDOW, COLOR_WINDOWTEXT, CreateCompatibleBitmap, CreateCompatibleDC,
+    CreateFontW, DeleteDC, DeleteObject, EndPaint, FF_MODERN, FW_BOLD, FillRect, GetSysColor, GetSysColorBrush,
+    HANGEUL_CHARSET, HDC, HFONT, HGDIOBJ, OUT_OUTLINE_PRECIS, PAINTSTRUCT, PROOF_QUALITY, SRCCOPY, SelectObject,
+    SetBkMode, SetTextAlign, SetTextColor, TA_CENTER, TA_LEFT, TA_TOP, TEXT_ALIGN_OPTIONS, TRANSPARENT, TextOutW,
+    VARIABLE_PITCH,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::w;
 
-use super::ids::{IDB_BITMAP1, IDB_BITMAP2, IDB_BITMAP3, IDB_BITMAP4, int_resource};
-
-const TEXT_COLOR: COLORREF = rgb(0xef, 0xef, 0xef);
-const BORDER_COLOR: COLORREF = rgb(0x21, 0x21, 0x21);
+/// Top of the drag-and-drop hint.
+const HINT_TOP: i32 = 40;
 /// Top of the first settings row and the distance between rows.
 const ROW_TOP: i32 = 133;
 const ROW_HEIGHT: i32 = 33;
-
-const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
-    COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)
-}
 
 /// A GDI object deleted on drop.
 pub struct GdiObject<T: Into<HGDIOBJ> + Copy>(pub T);
@@ -70,24 +64,12 @@ impl Fonts {
     }
 }
 
-/// Loads the background for a language.
-pub fn load_background(instance: HINSTANCE, background: Background) -> Option<GdiObject<HBITMAP>> {
-    let id = match background {
-        Background::Default => IDB_BITMAP1,
-        Background::Korean => IDB_BITMAP2,
-        Background::Japanese => IDB_BITMAP3,
-        Background::Chinese => IDB_BITMAP4,
-    };
-    // SAFETY: loads a bitmap resource of this module; failure returns a null handle.
-    let bitmap = unsafe { LoadBitmapW(Some(instance), int_resource(id)) };
-    (!bitmap.is_invalid()).then_some(GdiObject(bitmap))
-}
-
 /// Everything drawn on the window, copied out of the app state before painting.
 pub struct Scene {
-    pub background: HBITMAP,
     pub large_font: HFONT,
     pub small_font: HFONT,
+    /// Drag-and-drop hint at the top.
+    pub hint: String,
     /// The five `(title, value)` rows.
     pub rows: [(String, String); 5],
     /// Value column, in units of 12.5 pixels (language files' `INT_TEXT_TAB`).
@@ -120,20 +102,16 @@ pub fn paint(hwnd: HWND, scene: Option<&Scene>) {
 /// `hdc` must be a valid memory DC and the scene's handles valid GDI objects.
 unsafe fn draw(hdc: HDC, rect: &RECT, scene: &Scene) {
     unsafe {
-        let source = CreateCompatibleDC(Some(hdc));
-        let old_source = SelectObject(source, scene.background.into());
-        let _ = BitBlt(hdc, 0, 0, rect.right, rect.bottom, Some(source), 0, 0, SRCCOPY);
-        SelectObject(source, old_source);
-        let _ = DeleteDC(source);
-
+        FillRect(hdc, rect, GetSysColorBrush(COLOR_WINDOW));
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, TEXT_COLOR);
+        SetTextColor(hdc, COLORREF(GetSysColor(COLOR_WINDOWTEXT)));
         let old_font = SelectObject(hdc, scene.large_font.into());
+        text(hdc, TA_CENTER, rect.right / 2, HINT_TOP, &scene.hint);
         let value_x = (f64::from(scene.text_tab) * 12.5 + 7.0) as i32;
         for (row, (title, value)) in scene.rows.iter().enumerate() {
             let y = ROW_TOP + ROW_HEIGHT * row as i32;
-            outlined_text(hdc, 7, y, title, 2);
-            outlined_text(hdc, value_x, y, value, 2);
+            text(hdc, TA_LEFT, 7, y, title);
+            text(hdc, TA_LEFT, value_x, y, value);
         }
 
         SelectObject(hdc, scene.small_font.into());
@@ -146,28 +124,20 @@ unsafe fn draw(hdc: HDC, rect: &RECT, scene: &Scene) {
                 ConverterKind::Cugan => 405,
                 ConverterKind::Esrgan => 400,
             };
-            outlined_text(hdc, x, 2, converter.display_name(), 1);
+            text(hdc, TA_LEFT, x, 2, converter.display_name());
         }
         // Arrow pointing at the output format box.
-        outlined_text(hdc, 410, 288, " =▶", 1);
+        text(hdc, TA_LEFT, 410, 288, " =▶");
         SelectObject(hdc, old_font);
     }
 }
 
-/// Text with a `border`-pixel outline (C++ `prtTextBorder`).
-///
 /// # Safety
 /// `hdc` must be a valid DC.
-unsafe fn outlined_text(hdc: HDC, x: i32, y: i32, text: &str, border: i32) {
+unsafe fn text(hdc: HDC, align: TEXT_ALIGN_OPTIONS, x: i32, y: i32, text: &str) {
     let wide: Vec<u16> = text.encode_utf16().collect();
     unsafe {
-        let color = SetTextColor(hdc, BORDER_COLOR);
-        for dx in -border..=border {
-            for dy in -border..=border {
-                let _ = TextOutW(hdc, x + dx, y + dy, &wide);
-            }
-        }
-        SetTextColor(hdc, color);
+        SetTextAlign(hdc, align | TA_TOP);
         let _ = TextOutW(hdc, x, y, &wide);
     }
 }
