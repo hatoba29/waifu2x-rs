@@ -18,8 +18,6 @@ use crate::win::os_error;
 pub const MAX_INPUT_PATH: usize = 220;
 /// With an output folder, the output path is the input folder plus the folder name.
 const MAX_PATH_WITH_OUTPUT_FOLDER: usize = 255;
-/// Length of an MD5 output name (hexadecimal digest).
-const MD5_NAME_LENGTH: usize = 32;
 const ERROR_NO_UNICODE_TRANSLATION: u32 = 1113;
 
 /// A path skipped because converters could not handle its length.
