@@ -63,6 +63,7 @@ use super::ids::*;
 use super::layout::{EDIT_PADDING, Hit, ICON_SIZE, Layout};
 use super::message::{self, Icon, Labels};
 use super::paint::{self, Busy, EditFrame, FontSet, PanelRow, Radios, Scene};
+use super::screen;
 use super::theme::{self, Fonts, scale};
 
 /// A captioned window (for the taskbar, Alt+Tab, snapping and the minimize
@@ -279,13 +280,15 @@ fn create_window(settings: &Settings, strings: &Strings, ini: IniFile, exe_dir: 
         if RegisterClassW(&class) == 0 {
             return Err(windows::core::Error::from_thread());
         }
+        // Where the window was at the last exit; first sized by `refresh` below.
+        let (x, y) = settings.window_pos().unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT));
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class_name,
             &HSTRING::from(APP_NAME),
             MAIN_STYLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            x,
+            y,
             0,
             0,
             None,
@@ -302,6 +305,10 @@ fn create_window(settings: &Settings, strings: &Strings, ini: IniFile, exe_dir: 
             STATE.set(Some(app));
             // Sized only now: the DPI is known once the window is on a monitor.
             with_app(|app| app.refresh());
+            if settings.window_pos().is_some() {
+                // Before it is shown: the saved position may be off the screens now.
+                screen::fit(hwnd);
+            }
             Ok(hwnd)
         }
         Err(error) => {
@@ -773,7 +780,10 @@ impl App {
         self.invalidate();
     }
 
-    fn shutdown(self) {
+    fn shutdown(mut self) {
+        if let Some((x, y)) = screen::position(self.hwnd) {
+            self.settings.set_window_pos(x, y);
+        }
         // Saving can fail (e.g. a read-only folder); the C++ version ignored it too.
         let _ = self.ini.write_all(&self.settings.to_config());
         // Dropping the worker cancels the queue and waits for its thread.
