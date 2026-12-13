@@ -10,4 +10,5 @@ pub mod failure;
 pub mod locale;
 pub mod naming;
 pub mod panel;
+pub mod placement;
 pub mod settings;

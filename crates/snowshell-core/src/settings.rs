@@ -178,6 +178,8 @@ pub struct Settings {
     affix_text: String,
     backends: [Backend; 5],
     available: [bool; 5],
+    /// Top-left corner of the main window at the last exit, in screen pixels.
+    window_pos: Option<(i32, i32)>,
 }
 
 impl Settings {
@@ -206,6 +208,7 @@ impl Settings {
                 ..Backend::default()
             }),
             available: [false; 5],
+            window_pos: None,
         }
     }
 
@@ -274,6 +277,7 @@ impl Settings {
             )
             .filter(|text| valid_affix_text(text))
             .unwrap_or_default();
+        settings.window_pos = int("WindowX").zip(int("WindowY"));
 
         for (kind, backend) in ConverterKind::ALL.iter().zip(&mut settings.backends) {
             let key = kind.config_key();
@@ -330,6 +334,10 @@ impl Settings {
             ("Snowshell", "NameAffixPos", self.affix_position.index().to_string()),
             ("Snowshell", "NameAffixText", format!("\"{}\"", self.affix_text)),
         ];
+        if let Some((x, y)) = self.window_pos {
+            entries.push(("Snowshell", "WindowX", x.to_string()));
+            entries.push(("Snowshell", "WindowY", y.to_string()));
+        }
         for section in ["Converter", "Model", "CustomOption"] {
             for kind in ConverterKind::ALL {
                 let backend = &self.backends[kind.index()];
@@ -489,12 +497,20 @@ impl Settings {
     }
 
     /// Qualities are clamped to 1..=100.
+    pub fn set_window_pos(&mut self, x: i32, y: i32) {
+        self.window_pos = Some((x, y));
+    }
+
     pub fn set_encode_options(&mut self, options: EncodeOptions) {
         self.encode = EncodeOptions {
             jpeg_quality: options.jpeg_quality.clamp(1, 100),
             webp_quality: options.webp_quality.clamp(1, 100),
             ..options
         };
+    }
+
+    pub fn window_pos(&self) -> Option<(i32, i32)> {
+        self.window_pos
     }
 
     pub fn converter(&self) -> Option<ConverterKind> {
@@ -935,12 +951,24 @@ mod tests {
             webp_quality: 60,
             png_compression: Some(PngCompression::High),
         });
+        settings.set_window_pos(-1280, 64);
 
         let mut config = Config::default();
         for (section, key, value) in settings.to_config() {
             config = config.with(section, key, &value);
         }
         assert_eq!(load(config, &all_converters()), settings);
+    }
+
+    #[test]
+    fn window_position_needs_both_coordinates() {
+        assert_eq!(load(Config::default(), &all_converters()).window_pos(), None);
+        let half = Config::default().snowshell("WindowX", "100");
+        assert_eq!(load(half, &all_converters()).window_pos(), None);
+        let both = Config::default()
+            .snowshell("WindowX", "-100")
+            .snowshell("WindowY", "200");
+        assert_eq!(load(both, &all_converters()).window_pos(), Some((-100, 200)));
     }
 
     #[test]
