@@ -663,7 +663,7 @@ mod tests {
             [Row::Choice(Field::NameMode), Row::AffixText, Row::AffixPosition]
         );
         let mode = choices(Field::NameMode, &settings, &strings, |_| true);
-        assert_eq!(texts(&mode), ["Default", "MD5 hash", "Add text"]);
+        assert_eq!(texts(&mode), ["Default", "MD5 hash (Base64)", "Add text"]);
         assert_eq!(mode.selected_index(), Some(0));
         assert!(!affix_enabled(&settings));
 

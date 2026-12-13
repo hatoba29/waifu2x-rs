@@ -381,7 +381,7 @@ fn names_the_output_after_its_md5() {
     // Converting twice leaves one file: equal names mean equal contents.
     assert!(run_one(&dir, job.clone()).is_none());
     assert!(run_one(&dir, job).is_none());
-    let digest = naming::md5_hex(IMAGE).unwrap();
+    let digest = naming::md5_base64(IMAGE).unwrap();
     let outputs: Vec<_> = fs::read_dir(dir.file("out"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())

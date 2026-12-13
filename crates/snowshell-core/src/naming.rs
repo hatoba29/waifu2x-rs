@@ -39,12 +39,34 @@ pub fn with_stem(path: &str, stem: &str) -> String {
     format!("{}{stem}{}", &path[..start], &path[end..])
 }
 
-/// Lowercase hexadecimal MD5 digest of everything `reader` yields.
-pub fn md5_hex(mut reader: impl std::io::Read) -> std::io::Result<String> {
+/// Length of an [`md5_base64`] digest: 16 bytes in unpadded Base64.
+pub const MD5_BASE64_LENGTH: usize = 22;
+
+/// MD5 digest of everything `reader` yields, in unpadded URL-safe Base64
+/// (RFC 4648 §5). The standard alphabet's `/` cannot appear in a file name, so
+/// `-` and `_` stand in for `+` and `/`.
+pub fn md5_base64(mut reader: impl std::io::Read) -> std::io::Result<String> {
     use md5::{Digest, Md5};
     let mut hasher = Md5::new();
     std::io::copy(&mut reader, &mut hasher)?;
-    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(base64_url(&hasher.finalize()))
+}
+
+/// Unpadded URL-safe Base64 of `bytes`.
+fn base64_url(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let bits = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |bits, (i, &byte)| bits | u32::from(byte) << (16 - 8 * i));
+        // n bytes carry n + 1 six-bit digits; padding is left out.
+        for i in 0..=chunk.len() {
+            text.push(char::from(ALPHABET[(bits >> (18 - 6 * i) & 0x3f) as usize]));
+        }
+    }
+    text
 }
 
 /// Folder part of a path (everything before the last separator).
@@ -140,11 +162,26 @@ mod tests {
 
     #[test]
     fn hashes_md5() {
-        assert_eq!(md5_hex(&b""[..]).unwrap(), "d41d8cd98f00b204e9800998ecf8427e");
+        // d41d8cd98f00b204e9800998ecf8427e
+        assert_eq!(md5_base64(&b""[..]).unwrap(), "1B2M2Y8AsgTpgAmY7PhCfg");
+        // 9e107d9d372bb6826bd81d3542a419d6
         assert_eq!(
-            md5_hex(&b"The quick brown fox jumps over the lazy dog"[..]).unwrap(),
-            "9e107d9d372bb6826bd81d3542a419d6"
+            md5_base64(&b"The quick brown fox jumps over the lazy dog"[..]).unwrap(),
+            "nhB9nTcrtoJr2B01QqQZ1g"
         );
+        // The URL-safe digits take the place of `+` and `/`.
+        assert_eq!(md5_base64(&b"0"[..]).unwrap(), "z80ghJXVZe9m59_5-Ydk2g");
+        assert_eq!(md5_base64(&b""[..]).unwrap().len(), MD5_BASE64_LENGTH);
+    }
+
+    #[test]
+    fn encodes_base64_url() {
+        assert_eq!(base64_url(b""), "");
+        assert_eq!(base64_url(b"f"), "Zg");
+        assert_eq!(base64_url(b"fo"), "Zm8");
+        assert_eq!(base64_url(b"foo"), "Zm9v");
+        assert_eq!(base64_url(b"foob"), "Zm9vYg");
+        assert_eq!(base64_url(&[0xfb, 0xff]), "-_8");
     }
 
     #[test]
