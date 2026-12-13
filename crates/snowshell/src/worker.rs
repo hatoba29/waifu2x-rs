@@ -315,7 +315,7 @@ fn convert(job: &Job, shared: &Shared, config: &WorkerConfig) -> Result<(), Box<
     // An MD5 name is known only now. Equal names mean equal contents, so an
     // existing file of that name is replaced rather than kept beside a copy.
     let (output, preserve_existing) = match job.option.naming {
-        OutputNaming::Md5 => match fs::File::open(temp.path()).and_then(naming::md5_hex) {
+        OutputNaming::Md5 => match fs::File::open(temp.path()).and_then(naming::md5_base64) {
             Ok(digest) => (naming::with_stem(&invocation.output, &digest), false),
             Err(error) => return fail(failure, Stage::ReadOutput, Some(os_error(&error))),
         },
